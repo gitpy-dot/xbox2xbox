@@ -9,6 +9,9 @@ publish.workspace = true
 
 [dependencies]
 x2x-core.workspace = true
+x2x-pe.workspace = true
+clap.workspace = true
+anyhow.workspace = true
 
 [lints]
 workspace = true

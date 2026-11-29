@@ -27,9 +27,11 @@ title, but no platform fix may special-case it.
 
 ## Status
 
-**Skeleton.** The architecture, contracts and roadmap are specified in
-[AGENTS.md](AGENTS.md); the crates are being built out phase by phase. The badges
-above are measured from the source tree and update automatically — see
+**Phase 1 has begun.** `x2x inspect` and `x2x census` can inspect a supplied
+AMD64 PE32+ image without mapping or running it; the loader can prepare an
+inert copy. The architecture, contracts and roadmap are specified in
+[AGENTS.md](AGENTS.md); the remaining crates are built out phase by phase. The
+badges above are measured from the source tree and update automatically — see
 [Progress](#progress-tracking) for what they count.
 
 ## How it works

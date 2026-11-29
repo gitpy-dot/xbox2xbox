@@ -2,7 +2,8 @@
 
 xbox2xbox is a Windows Xbox Series X|S compatibility layer. The goal is to run
 ordinary x86-64 title code natively inside our process and provide the platform
-underneath it. We are at **phase 0: repository skeleton**, not a playable title.
+underneath it. We are in **phase 1: read-only PE inspection and inert image
+preparation**, not a playable title.
 
 ## Data boundary
 
@@ -18,9 +19,9 @@ The asset policy in [asset-policy.md](asset-policy.md) is authoritative.
 |------|---------------|
 | `x2x-core` | config, `ensure_outside_repo`, tracing initialization, tests |
 | `xtask` | asset policy (`policy`, `--staged`), `install-hooks`, pre-commit hook |
-| `apps/x2x` | logging + version line; CLI commands not implemented yet |
-| `x2x-pe` | role documented; PE32+/COFF parser not implemented |
-| `x2x-loader` | role documented; prepare/map/bind/TLS/crash reporting not implemented |
+| `apps/x2x` | `inspect` facts and DLL-level `census`, both non-executing |
+| `x2x-pe` | read-only AMD64 PE32+ headers, sections and import DLL names |
+| `x2x-loader` | pure inert-copy preparation; map/bind/TLS/crash reporting not implemented |
 | `x2x-hle` | role documented; console APIs/host policy not implemented |
 | `x2x-gpu` | role documented; D3D12.X/host D3D12 not implemented |
 | `x2x-shader` | role documented; GFX10/DXIL translation not implemented |

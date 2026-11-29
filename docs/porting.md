@@ -31,7 +31,10 @@ edge cases); then implement. No invented API; check Microsoft/GDK docs.
 
 ## Current status
 
-Only `x2x-core`, `xtask`, skeleton CLI, policy hooks, own probe fixture are
-present. No phase-1 PE/loader/HLE work has started. No game files, generated
-shader dumps, title-derived snippets, screenshots, caches or logs are included.
-Known shortcuts are in [shortcuts.md](shortcuts.md).
+Phase 1 has begun: `x2x-pe` performs read-only AMD64 PE32+ inspection and
+`x2x-loader::prepare` makes an inert copy without mapping or executing code.
+`x2x inspect` reports image facts and `x2x census` lists imported DLLs without
+starting the image. Import-symbol enumeration, binding, Windows mapping, TLS
+redirection, crash reporting, and the probe integration tests remain unfinished.
+No game files, generated shader dumps, title-derived snippets, screenshots,
+caches or logs are included. Known shortcuts are in [shortcuts.md](shortcuts.md).
