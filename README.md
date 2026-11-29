@@ -102,4 +102,4 @@ endorsed by Microsoft Corporation. "Xbox" is a trademark of Microsoft Corporatio
 
 ## License
 
-BSD 3-Clause. See [LICENSE](LICENSE).
+GPL-3.0-or-later. See [LICENSE](LICENSE).
