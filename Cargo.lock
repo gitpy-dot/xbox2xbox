@@ -721,6 +721,9 @@ version = "0.1.0"
 [[package]]
 name = "x2x-shader"
 version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
 
 [[package]]
 name = "x2x-title"
