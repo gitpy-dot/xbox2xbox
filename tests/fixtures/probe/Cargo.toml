@@ -1,0 +1,12 @@
+[package]
+name = "probe"
+description = "Synthetic stand-in title for loader tests. Never a real game file."
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -1,0 +1,13 @@
+[package]
+name = "x2x-gpu"
+description = "D3D12.X objects and command lists over host D3D12."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

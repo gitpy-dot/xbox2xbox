@@ -1,0 +1,19 @@
+# Copy to `x2x.toml` (git-ignored) and point it at YOUR files.
+# Every path must be OUTSIDE the repository; the tools refuse otherwise.
+# Environment variables (shown below) take precedence over this file.
+# X2X_CONFIG selects a different config file.
+
+[paths]
+# Your own dump of the title.     env: X2X_GAME_DIR
+game_dir = 'D:\xbox-data\game'
+
+# Derived data. Default: %LOCALAPPDATA%\xbox2xbox\cache.   env: X2X_CACHE_DIR
+# cache_dir = 'D:\xbox-data\cache'
+
+# What titles save (persistent local storage), kept apart from the cache.
+# Default: %LOCALAPPDATA%\xbox2xbox\data.   env: X2X_DATA_DIR
+# data_dir = 'D:\xbox-data\data'
+
+# Other Xbox Series titles used to test platform-level code.
+# env: X2X_TEST_TITLES (separated by ';')
+test_titles = []
