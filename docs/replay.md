@@ -1,15 +1,19 @@
 # Replay
 
-Replay is **not implemented** in phase 0. There is no record/replay harness, no
-`x2x replay`, no capture format, no GPU truth tool, and no synthetic replay test
-yet. `tests/replay` is a placeholder. Nothing is claimed to record or reproduce
-a frame. No replay captures are in this repository; any future captures stay
-outside the repo. No real GPU run is implied.
+A deterministic **synthetic CPU model** is implemented in
+`crates/x2x-title/src/replay.rs`, with public-contract tests in
+`crates/x2x-title/tests/replay.rs` and a pointer in `tests/replay/README.md`.
+It records ordered synthetic memory commands and final bytes, serializes them,
+restores initial memory on every replay, and compares every result byte. No GPU
+or game data is required.
 
-Target later (AGENTS.md; not implemented): diagnostics build; record one frame's
-D3D12 work + memory; replay without title; timings; `--pixel`, `--diverge`,
-`--upcopies`, `--compare`, `--skip-shader`, `--retranslate`; synthetic
-`tests/replay` with byte comparison; no GPU/game needed for replay unit tests;
-known GPU-safety cautions apply. Real-GPU runs require user consent.
+This is not D3D12 capture/replay. There is no `x2x replay` CLI, GPU command
+capture, submission timing, `--pixel`, `--diverge`, `--upcopies`, `--compare`,
+`--skip-shader`, or `--retranslate` implementation. Real captures remain
+outside the repository, and real-GPU runs require user consent.
+
+The target remains a diagnostics build that records one frame's D3D12 work and
+memory, replays it without the title, reports timings, and supports the
+experiments above. The known GPU-safety cautions in AGENTS.md apply.
 
 Known simplifications are listed in [shortcuts.md](shortcuts.md).

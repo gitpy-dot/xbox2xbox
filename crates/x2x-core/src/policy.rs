@@ -40,14 +40,21 @@ pub enum PolicyError {
 ///    other clones/copies of the repository).
 pub fn ensure_outside_repo(path: &Path) -> Result<(), PolicyError> {
     let resolved = resolve(path)?;
+    let compiled_root = std::fs::canonicalize(compiled_workspace_root()).ok();
+    check_resolved(path, &resolved, compiled_root.as_deref())
+}
 
-    if let Ok(root) = std::fs::canonicalize(compiled_workspace_root())
-        && root.join(ROOT_MARKER).is_file()
-        && resolved.starts_with(&root)
+fn check_resolved(
+    path: &Path,
+    resolved: &Path,
+    compiled_root: Option<&Path>,
+) -> Result<(), PolicyError> {
+    if let Some(root) = compiled_root
+        && resolved.starts_with(root)
     {
         return Err(PolicyError::InsideRepo {
             path: path.to_path_buf(),
-            root,
+            root: root.to_path_buf(),
         });
     }
 
@@ -154,6 +161,56 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join(ROOT_MARKER), "").unwrap();
         assert!(ensure_outside_repo(&tmp.path().join("cache")).is_err());
+    }
+
+    #[test]
+    fn compiled_tree_is_rejected_even_if_its_marker_is_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        assert!(!root.join(ROOT_MARKER).exists());
+        let path = root.join("cache").join("textures");
+        let resolved = resolve(&path).unwrap();
+        assert!(matches!(
+            check_resolved(&path, &resolved, Some(&root)),
+            Err(PolicyError::InsideRepo { .. })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolves_symlinks_before_checking_the_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let clone = tmp.path().join("clone");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir(&clone).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(clone.join(ROOT_MARKER), "").unwrap();
+        std::os::unix::fs::symlink(&clone, outside.join("linked")).unwrap();
+        assert!(ensure_outside_repo(&outside.join("linked/cache")).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolves_junctions_before_checking_the_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let clone = tmp.path().join("clone");
+        let outside = tmp.path().join("outside");
+        let linked = outside.join("linked");
+        std::fs::create_dir(&clone).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(clone.join(ROOT_MARKER), "").unwrap();
+        let out = std::process::Command::new("cmd")
+            .args(["/D", "/Q", "/C", "mklink", "/J"])
+            .arg(&linked)
+            .arg(&clone)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "mklink failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(ensure_outside_repo(&linked.join("cache")).is_err());
     }
 
     #[test]

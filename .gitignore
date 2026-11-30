@@ -9,6 +9,7 @@
 # Build output
 /target/
 /tests/fixtures/*/target/
+/tests/fixtures/*/title/
 
 # Local configuration (contains paths to YOUR files)
 /x2x.toml
@@ -79,6 +80,8 @@ crashes.log
 *.swp
 Thumbs.db
 .DS_Store
+__pycache__/
+*.py[cod]
 
 # Reference clones for orientation only (read-only study; never committed)
 /references/

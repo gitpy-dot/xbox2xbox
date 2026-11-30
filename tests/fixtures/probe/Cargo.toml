@@ -6,7 +6,23 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
 
+[lib]
+name = "x2x_probe"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "probe-exe"
+path = "src/main.rs"
+
 [dependencies]
 
-[lints]
-workspace = true
+[profile.dev]
+panic = "abort"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "warn"

@@ -42,12 +42,19 @@ FN = re.compile(r"\bfn\s+(\w+)\s*(?:<[^{}]*>)?\s*\(")
 TABLE = re.compile(r"const (\w+): &\[\(u16, &str\)\] = &\[(.*?)\];", re.S)
 TABLE_ENTRY = re.compile(r'\(0x[0-9a-fA-F]+,\s*"([a-z0-9_]+)"\)')
 FLAT_SEGMENTS = ("GLOBAL_", "SCRATCH_")
-VTABLE = re.compile(r"missing_table::<\s*\{?\s*(?:object::)?([A-Za-z_]\w*)\s*\}?\s*,\s*(\d+)\s*>")
-WIRE = re.compile(r"\bf\[(\d+)\]\s*=\s*([A-Za-z_][\w:]*)\s+as\s+\*const\s*\(\s*\)")
+VTABLE = re.compile(r"missing_table::<\s*\{?\s*(?:object::)?(?:ObjectKind::)?([A-Za-z_]\w*)(?:\.index\(\))?\s*\}?\s*,\s*(\d+)\s*,?\s*>")
+WIRE = re.compile(r"\b[A-Za-z_]\w*\[(\d+)\]\s*=\s*([A-Za-z_][\w:]*)\s+as\s+\*const\s*\(\s*\)")
 METHOD_ARRAY = re.compile(r"const (\w+): \[\(usize, \*const \(\)\); \d+\] = \[(.*?)\];", re.S)
 ARRAY_WIRE = re.compile(r"\(\s*([^,()]+?)\s*,\s*([A-Za-z_][\w:]*)\s+as\s+\*const\s*\(\s*\)\s*\)")
 BASE_SLOTS = {1: "add_ref", 2: "release"}
 OBJECT_SLOTS = {3: "get_private_data", 4: "set_private_data", 6: "set_name"}
+KIND_PREFIXES = {
+    "dxgidevice": "dxgi_device",
+    "descriptorheap": "descriptor_heap",
+    "rootsignature": "root_signature",
+    "queryheap": "query_heap",
+    "commandsignature": "command_signature",
+}
 STUB_BODY = (
     r"",
     r"(?:return\s+)?(?:\w+::)*missing\s*(?:::<[^()]*>)?\s*\([^()]*\)\s*;?",
@@ -275,12 +282,21 @@ def load_surface(path):
 
 def against_surface(measured, surface):
     """Coverage of the parity surface: a reference entry is done when our code implements it."""
-    done = {g["name"]: set(g["done_names"]) for g in measured["groups"]}
+    def slot_key(name):
+        return f"{name.split('.', 1)[0]}#{name.rsplit('#', 1)[1]}"
+
+    done = {}
+    for group in measured["groups"]:
+        names = group["done_names"]
+        if any("#" in name for name in names):
+            names = [slot_key(name) for name in names]
+        done[group["name"]] = set(names)
     groups = []
     for module, names in sorted(surface.items()):
         implemented = done.get(module, set())
-        done_names = [n for n in names if n in implemented]
-        todo_names = [n for n in names if n not in implemented]
+        keys = [slot_key(name) if "#" in name else name for name in names]
+        done_names = [n for n, key in zip(names, keys) if key in implemented]
+        todo_names = [n for n, key in zip(names, keys) if key not in implemented]
         groups.append({"name": module, "label": module, "done": len(done_names), "todo": len(todo_names),
                        "done_names": done_names, "todo_names": todo_names})
     return summarize(groups)
@@ -330,6 +346,28 @@ def enclosing_block(masked, pos):
     return masked[start + 1:]
 
 
+def declaration_block(masked, pos):
+    """Body of the nearest function/static declaration containing pos."""
+    declarations = list(re.finditer(r"\b(?:static|fn)\b", masked[:pos]))
+    start = declarations[-1].start() if declarations else pos
+    initializer = masked.rfind("=", start, pos)
+    parens = brackets = 0
+    i = initializer if initializer >= 0 else start
+    while i < pos:
+        if masked[i] == "(":
+            parens += 1
+        elif masked[i] == ")":
+            parens -= 1
+        elif masked[i] == "[":
+            brackets += 1
+        elif masked[i] == "]":
+            brackets -= 1
+        elif masked[i] == "{" and parens == 0 and brackets == 0:
+            return enclosing_block(masked, i + 1)
+        i += 1
+    return enclosing_block(masked, pos)
+
+
 def collect_gpu():
     if not GPU.is_dir():
         return summarize([])
@@ -373,8 +411,9 @@ def collect_gpu():
                     entries.append((slot, entry.group(2)))
                 arrays[array.group(1)] = entries
             for builder in VTABLE.finditer(masked):
-                kind, capacity = builder.group(1).lower(), int(builder.group(2))
-                block = enclosing_block(masked, builder.start())
+                raw_kind, capacity = builder.group(1).lower(), int(builder.group(2))
+                kind = KIND_PREFIXES.get(raw_kind, raw_kind)
+                block = declaration_block(masked, builder.start())
                 base = dict(BASE_SLOTS)
                 if "d3d12_object(" in block:
                     base.update(OBJECT_SLOTS)
@@ -399,9 +438,18 @@ def collect_gpu():
                         done_names.append(method)
                     else:
                         todo_names.append(method)
-        out.append({"name": name, "label": name, "done": done, "todo": total - done,
+        out.append({"name": name.removeprefix("console_"), "label": name,
+                    "done": done, "todo": total - done,
                     "done_names": done_names, "todo_names": todo_names})
-    return summarize(out)
+    merged = {}
+    for group in out:
+        target = merged.setdefault(group["name"], {"name": group["name"], "label": group["name"],
+                                                   "done": 0, "todo": 0, "done_names": [], "todo_names": []})
+        for key in ("done", "todo"):
+            target[key] += group[key]
+        for key in ("done_names", "todo_names"):
+            target[key].extend(group[key])
+    return summarize(list(merged.values()))
 
 
 def worst_ratio(row, side):

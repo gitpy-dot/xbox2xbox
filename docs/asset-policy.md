@@ -40,9 +40,11 @@ In any form (files, string literals, fixtures, snapshots, docs, commit messages)
 Only BCPack constant tables in `crates/x2x-formats/src/bcpack-tables.bin`
 (~78 KiB; entropy models, index rank tables, control codes, per-format
 dictionaries), entered in `xtask/src/policy.rs` with a reason, subject to
-owner decision. Nothing else of this kind is accepted. In xbox2xbox this
-exception applies only after owner confirms transfer; it is not automatic.
-No exception exists in this phase-0 skeleton.
+owner decision. Nothing else of this kind is accepted. The owner explicitly
+approved transferring this file from the read-only VIctory-7900XTX reference
+on 2026-11-29. The approved source is 77,982 bytes with SHA-256
+`1f1d4760419202bb5672f0c428ce51e456b5d08fbaec8f371d043fd94e01c36b`.
+No other exception exists.
 
 ## Where data lives
 

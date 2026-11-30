@@ -9,7 +9,11 @@ publish.workspace = true
 
 [dependencies]
 x2x-core.workspace = true
+x2x-hle.workspace = true
+x2x-loader.workspace = true
 x2x-pe.workspace = true
+x2x-shader.workspace = true
+x2x-title.workspace = true
 clap.workspace = true
 anyhow.workspace = true
 

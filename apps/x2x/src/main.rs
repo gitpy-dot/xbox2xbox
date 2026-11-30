@@ -1,54 +1,85 @@
 //! Command-line entry point for xbox2xbox.
 
-use std::path::PathBuf;
+use anyhow::Result;
+use clap::Parser;
 
-use clap::{Parser, Subcommand};
+mod cli;
 
-#[derive(Debug, Parser)]
-#[command(about = "Xbox Series X|S compatibility layer")]
-struct Cli {
-    #[command(subcommand)]
-    command: Option<Command>,
-}
+use cli::{Cli, Command};
+use x2x::{census, config, inspect, replay, run, shader_info, shaders};
 
-#[derive(Debug, Subcommand)]
-enum Command {
-    /// Print non-executing PE32+ image facts.
-    Inspect { image: PathBuf },
-    /// List imported DLLs without mapping or running the image.
-    Census { image: PathBuf },
-}
-
-fn main() -> anyhow::Result<()> {
+fn main() -> Result<()> {
     x2x_core::logging::init("info");
     match Cli::parse().command {
         None => println!("x2x {}", env!("CARGO_PKG_VERSION")),
-        Some(Command::Inspect { image }) => inspect(&image)?,
-        Some(Command::Census { image }) => census(&image)?,
-    }
-    Ok(())
-}
-
-fn read_image(path: &PathBuf) -> anyhow::Result<Vec<u8>> {
-    std::fs::read(path).map_err(|error| anyhow::anyhow!("reading {}: {error}", path.display()))
-}
-
-fn inspect(path: &PathBuf) -> anyhow::Result<()> {
-    let info = x2x_pe::ImageInfo::parse(&read_image(path)?)?;
-    println!("machine: AMD64");
-    println!("kind: {}", if info.is_dll() { "DLL" } else { "EXE" });
-    println!("subsystem: {}", info.subsystem);
-    println!("image base: 0x{:x}", info.image_base);
-    println!("entry RVA: 0x{:x}", info.entry_rva);
-    println!("sections: {}", info.sections.len());
-    println!("imports: {} DLLs", info.imports.len());
-    Ok(())
-}
-
-fn census(path: &PathBuf) -> anyhow::Result<()> {
-    let info = x2x_pe::ImageInfo::parse(&read_image(path)?)?;
-    for import in info.imports {
-        println!("{}\tunknown", import.dll);
+        Some(Command::Inspect {
+            image,
+            imports,
+            exports,
+        }) => inspect::run(&image, imports, exports)?,
+        Some(Command::Census {
+            paths,
+            strict,
+            missing,
+        }) => census::run(paths, strict, missing)?,
+        Some(Command::LibExports { lib, list }) => inspect::run_lib_exports(&lib, list)?,
+        Some(Command::ShaderInfo {
+            paths,
+            verbose,
+            disasm,
+        }) => shader_info::run(&paths, verbose || disasm, disasm)?,
+        Some(Command::Translate {
+            paths,
+            validate,
+            pipelines,
+            list,
+            jobs,
+            cache,
+            warm,
+        }) => shaders::run_translate(
+            paths,
+            shaders::TranslateOptions {
+                validate,
+                pipelines,
+                list,
+                jobs,
+                cache,
+                warm,
+            },
+        )?,
+        Some(Command::Shaders { paths, jobs, list }) => {
+            shaders::run_shaders(paths, shaders::ShadersOptions { jobs, list })?
+        }
+        Some(Command::Warm {
+            jobs,
+            limit,
+            again,
+            used,
+        }) => shaders::run_warm(shaders::WarmOptions {
+            jobs,
+            limit,
+            again,
+            used,
+        })?,
+        Some(Command::Replay { folder, loops }) => replay::run(folder, loops)?,
+        Some(Command::Run {
+            exe,
+            execute,
+            strict,
+            unimplemented,
+            console,
+            title_args,
+        }) => run::run(
+            exe,
+            run::RunOptions {
+                execute,
+                strict,
+                console,
+                unimplemented,
+                title_args,
+            },
+        )?,
+        Some(Command::Config) => config::run()?,
     }
     Ok(())
 }

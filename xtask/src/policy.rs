@@ -5,8 +5,9 @@
 //! on the list, it is not too big, it is text, and it does not smuggle data
 //! inside text (long hex/base64 runs).
 
+use std::io::Write;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 
@@ -30,13 +31,22 @@ const ALLOWED_NAMES: &[&str] = &[
     "LICENSE-APACHE",
 ];
 
-/// Paths explicitly exempted, with a reason. Keep this list empty if at all
-/// possible.
-const EXCEPTIONS: &[(&str, &str)] = &[(
-    "crates/x2x-formats/src/bcpack-tables.bin",
-    "the BCPack format's constant tables: nothing decodes without them and they cannot be \
-     derived (owner's decision; docs/asset-policy.md)",
-)];
+/// The sole approved binary, bound to the exact owner-verified blob rather
+/// than exempting every future file at the same path.
+struct Exception {
+    path: &'static str,
+    size: usize,
+    git_blob: &'static str,
+    reason: &'static str,
+}
+
+const EXCEPTIONS: &[Exception] = &[Exception {
+    path: "crates/x2x-formats/src/bcpack-tables.bin",
+    size: 77_982,
+    git_blob: "1e548501764588b06e2ed47aa7fed263cd797f3b",
+    reason: "owner-approved BCPack tables (2026-11-29), SHA-256 \
+             1f1d4760419202bb5672f0c428ce51e456b5d08fbaec8f371d043fd94e01c36b",
+}];
 
 /// Signatures of formats that must never be committed.
 const FORBIDDEN_MAGIC: &[(&[u8], &str)] = &[
@@ -57,9 +67,6 @@ pub fn run(root: &Path, staged: bool) -> Result<()> {
     let files = list_files(root, staged)?;
     let mut violations = Vec::new();
     for path in &files {
-        if EXCEPTIONS.iter().any(|(p, _)| *p == path.as_str()) {
-            continue;
-        }
         let content = if staged {
             let out = Command::new("git")
                 .args(["show", &format!(":{path}")])
@@ -75,6 +82,25 @@ pub fn run(root: &Path, staged: bool) -> Result<()> {
                 Err(_) => continue,
             }
         };
+        if let Some(exception) = EXCEPTIONS
+            .iter()
+            .find(|exception| exception.path == path.as_str())
+        {
+            if content.len() != exception.size {
+                violations.push(format!(
+                    "{path}: {} requires exactly {} bytes, got {}",
+                    exception.reason,
+                    exception.size,
+                    content.len()
+                ));
+            } else if git_blob_hash(root, &content)? != exception.git_blob {
+                violations.push(format!(
+                    "{path}: {} does not match the approved blob",
+                    exception.reason
+                ));
+            }
+            continue;
+        }
         for problem in check(path, &content) {
             violations.push(format!("{path}: {problem}"));
         }
@@ -91,6 +117,35 @@ pub fn run(root: &Path, staged: bool) -> Result<()> {
          see docs/asset-policy.md",
         violations.len()
     )
+}
+
+fn git_blob_hash(root: &Path, content: &[u8]) -> Result<String> {
+    let mut child = Command::new("git")
+        .args(["hash-object", "--stdin"])
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("running git hash-object")?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .context("opening git hash-object stdin")?;
+    let written = stdin.write_all(content);
+    drop(stdin);
+    let out = child
+        .wait_with_output()
+        .context("waiting for git hash-object")?;
+    written.context("writing approved blob to git hash-object")?;
+    if !out.status.success() {
+        bail!(
+            "git hash-object failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let hash = String::from_utf8(out.stdout).context("git hash-object returned non-UTF-8")?;
+    Ok(hash.trim().to_owned())
 }
 
 pub(crate) fn list_files(root: &Path, staged: bool) -> Result<Vec<String>> {
@@ -116,7 +171,7 @@ pub(crate) fn list_files(root: &Path, staged: bool) -> Result<Vec<String>> {
             "diff",
             "--cached",
             "--name-only",
-            "--diff-filter=ACMR",
+            "--diff-filter=ACMRT",
             "-z",
         ])?
         .context("--staged needs a git repository");
@@ -159,7 +214,7 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     if !allowed {
         problems.push("file type not on the allowlist".to_owned());
     }
-    if content.len() > MAX_FILE_SIZE {
+    if content.len() >= MAX_FILE_SIZE {
         problems.push(format!(
             "{} bytes exceeds the {MAX_FILE_SIZE}-byte limit",
             content.len()
@@ -187,10 +242,30 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     problems
 }
 
-/// Longest run of characters that could be hex or base64 payload.
+/// Longest run of characters that could be hex or base64 payload. Base64url
+/// uses `-` and `_`; line-wrapped payloads are accumulated when whole lines
+/// consist only of encoded data.
 fn longest_encoded_run(content: &[u8]) -> Option<usize> {
-    let is_payload = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=');
-    content.split(|b| !is_payload(b)).map(<[u8]>::len).max()
+    let is_payload =
+        |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_');
+    let mut longest = content
+        .split(|b| !is_payload(b))
+        .map(<[u8]>::len)
+        .max()
+        .unwrap_or(0);
+
+    const MIN_WRAPPED_LINE: usize = 16;
+    let mut wrapped = 0;
+    for line in content.split(|&b| b == b'\n') {
+        let line = line.trim_ascii();
+        if line.len() >= MIN_WRAPPED_LINE && line.iter().all(is_payload) {
+            wrapped += line.len();
+            longest = longest.max(wrapped);
+        } else {
+            wrapped = 0;
+        }
+    }
+    (longest > 0).then_some(longest)
 }
 
 /// Most hex digits in `\xNN` escapes or `0x` literals with only commas,
@@ -229,7 +304,11 @@ fn longest_hex_literal_run(content: &[u8]) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::check;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::{MAX_FILE_SIZE, check, list_files, run};
 
     /// Enforces the policy wherever tests run, even in clones without the hook.
     #[test]
@@ -265,6 +344,139 @@ mod tests {
     fn rejects_data_smuggled_into_text() {
         let blob = format!("const DATA: &str = \"{}\";", "A1".repeat(400));
         assert!(!check("src/blob.rs", blob.as_bytes()).is_empty());
+    }
+
+    #[test]
+    fn rejects_base64url_and_line_wrapped_payloads() {
+        let base64url = "A-_".repeat(200);
+        assert!(
+            !check("src/blob.rs", base64url.as_bytes()).is_empty(),
+            "base64url payload passed"
+        );
+
+        let wrapped = format!(
+            "const DATA: &str = \"\n{}\n\";",
+            vec!["A".repeat(76); 8].join("\n")
+        );
+        assert!(
+            !check("src/blob.rs", wrapped.as_bytes()).is_empty(),
+            "line-wrapped base64 payload passed"
+        );
+    }
+
+    #[test]
+    fn file_size_limit_is_exclusive() {
+        let mut at_limit = Vec::with_capacity(MAX_FILE_SIZE);
+        for i in 0..MAX_FILE_SIZE {
+            at_limit.push(if i % 2 == 0 { b'a' } else { b'\n' });
+        }
+        let mut below_limit = at_limit.clone();
+        below_limit.pop();
+        assert!(check("src/source.rs", &below_limit).is_empty());
+        assert!(
+            check("src/source.rs", &at_limit)
+                .iter()
+                .any(|problem| problem.contains("exceeds"))
+        );
+    }
+
+    #[test]
+    fn bcpack_exception_only_accepts_the_approved_blob() {
+        let tmp = TestDir::new();
+        git(tmp.path(), &["init", "--quiet"]);
+        let relative = Path::new("crates/x2x-formats/src/bcpack-tables.bin");
+        let path = tmp.path().join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+        std::fs::write(&path, b"synthetic bytes").unwrap();
+        assert!(run(tmp.path(), false).is_err(), "wrong size was exempted");
+
+        std::fs::write(&path, vec![b'X'; 77_982]).unwrap();
+        assert!(
+            run(tmp.path(), false).is_err(),
+            "different bytes of the approved size were exempted"
+        );
+    }
+
+    #[test]
+    fn staged_policy_checks_file_type_changes() {
+        let tmp = TestDir::new();
+        let root = tmp.path();
+        git(root, &["init", "--quiet"]);
+        std::fs::write(root.join("asset.rs"), b"fn main() {}\n").unwrap();
+        git(root, &["add", "--", "asset.rs"]);
+        git(
+            root,
+            &[
+                "-c",
+                "user.name=Policy Test",
+                "-c",
+                "user.email=policy@example.invalid",
+                "commit",
+                "--quiet",
+                "-m",
+                "initial",
+            ],
+        );
+
+        let target = root.join("target");
+        std::fs::write(&target, "A".repeat(600)).unwrap();
+        let hash = git(root, &["hash-object", "-w", "--", "target"]);
+        let hash = String::from_utf8(hash).unwrap();
+        let hash = hash.trim();
+        git(
+            root,
+            &[
+                "update-index",
+                "--cacheinfo",
+                &format!("120000,{hash},asset.rs"),
+            ],
+        );
+
+        assert_eq!(list_files(root, true).unwrap(), vec!["asset.rs"]);
+        assert!(run(root, true).is_err(), "type change was not inspected");
+    }
+
+    fn git(root: &Path, args: &[&str]) -> Vec<u8> {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    }
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            loop {
+                let id = NEXT.fetch_add(1, Ordering::Relaxed);
+                let path = std::env::temp_dir()
+                    .join(format!("x2x-xtask-policy-{}-{id}", std::process::id()));
+                match std::fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => panic!("creating {}: {error}", path.display()),
+                }
+            }
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     /// Synthetic bytes, never game data.

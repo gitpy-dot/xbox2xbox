@@ -4,7 +4,7 @@
 //! file (`X2X_CONFIG`, else `./x2x.toml`), then the default.
 //! See `x2x.example.toml` at the repository root.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -125,6 +125,17 @@ fn explicit_config_path(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Opt
 }
 
 fn subdir(root: &Path, sub: &str) -> Result<PathBuf> {
+    let sub = Path::new(sub);
+    if sub.as_os_str().is_empty()
+        || sub
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        anyhow::bail!(
+            "subdirectory must be a non-empty relative path without `.` or `..`: {}",
+            sub.display()
+        );
+    }
     let dir = root.join(sub);
     ensure_outside_repo(&dir)?;
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -229,5 +240,50 @@ mod tests {
             ..Default::default()
         };
         assert!(cfg.data_subdir("x").is_err());
+    }
+
+    #[test]
+    fn subdirectories_must_stay_below_the_configured_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        let data = tmp.path().join("data");
+        let cfg = Config {
+            cache_dir: cache.clone(),
+            data_dir: data.clone(),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            cfg.cache_subdir("shaders/pipelines").unwrap(),
+            cache.join("shaders/pipelines")
+        );
+        assert_eq!(cfg.data_subdir("saves").unwrap(), data.join("saves"));
+
+        let outside = tmp.path().join("outside");
+        let absolute = outside.to_string_lossy();
+        for sub in [
+            "../outside",
+            "",
+            ".",
+            "shaders/../../outside",
+            absolute.as_ref(),
+        ] {
+            assert!(cfg.cache_subdir(sub).is_err(), "accepted {sub:?}");
+            assert!(cfg.data_subdir(sub).is_err(), "accepted {sub:?}");
+        }
+        assert!(!outside.exists(), "a rejected path was created");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn subdirectories_reject_windows_rooted_and_drive_relative_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = Config {
+            cache_dir: tmp.path().join("cache"),
+            ..Default::default()
+        };
+        for sub in [r"C:outside", r"\outside", r"\\server\share\outside"] {
+            assert!(cfg.cache_subdir(sub).is_err(), "accepted {sub:?}");
+        }
     }
 }

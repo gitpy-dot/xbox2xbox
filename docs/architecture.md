@@ -2,8 +2,9 @@
 
 xbox2xbox is a Windows Xbox Series X|S compatibility layer. The goal is to run
 ordinary x86-64 title code natively inside our process and provide the platform
-underneath it. We are in **phase 1: read-only PE inspection and inert image
-preparation**, not a playable title.
+underneath it. Platform foundations and synthetic CPU contracts are implemented;
+the project is not yet playable. No title is claimed playable, and no game or
+real GPU was used for verification.
 
 ## Data boundary
 
@@ -19,18 +20,18 @@ The asset policy in [asset-policy.md](asset-policy.md) is authoritative.
 |------|---------------|
 | `x2x-core` | config, `ensure_outside_repo`, tracing initialization, tests |
 | `xtask` | asset policy (`policy`, `--staged`), `install-hooks`, pre-commit hook |
-| `apps/x2x` | `inspect` facts and DLL-level `census`, both non-executing |
-| `x2x-pe` | read-only AMD64 PE32+ headers, sections and import DLL names |
-| `x2x-loader` | pure inert-copy preparation; map/bind/TLS/crash reporting not implemented |
-| `x2x-hle` | role documented; console APIs/host policy not implemented |
-| `x2x-gpu` | role documented; D3D12.X/host D3D12 not implemented |
-| `x2x-shader` | role documented; GFX10/DXIL translation not implemented |
-| `x2x-formats` | role documented; texture/BCPack/XMA/Opus/zlib not implemented |
-| `x2x-pipeline` | role documented; converter/cache not implemented |
-| `x2x-title` | role documented; GTA VI/build/sites not implemented; platform crates stay title-agnostic |
+| `apps/x2x` | `inspect`, symbol-level `census`, `lib-exports`, `shader-info`, translation/cache warm-up, synthetic `replay`, `config`, and map-only/opt-in `run` |
+| `x2x-pe` | read-only AMD64 PE32+ headers, sections, import symbols/IAT slots, delay imports, exports, TLS, CodeView and COFF import libraries |
+| `x2x-loader` | inert preparation plus Windows map/bind, title DLLs, TLS redirect, thunks, crash reporting and thread lifecycle; synthetic probe tests |
+| `x2x-hle` | console API registry, host policy, runtime context, offline user/package/save paths and related synthetic tests; remaining API surface is tracked by census |
+| `x2x-gpu` | CPU-checked object, descriptor-heap/view/copy, root-signature, query-heap, command-signature, pipeline-state, title-memory, indirect, port and relay contracts; host D3D12/world backend incomplete |
+| `x2x-shader` | DXBC/DXIL and Xbox `XDAT`/`xbop` readers, GFX10 decode, SSA, EXEC structuring and resource plans; complete DXIL lowering incomplete |
+| `x2x-formats` | texture layouts/copies, BCPack, XMA2, bounded zlib and Opus with synthetic tests |
+| `x2x-pipeline` | deterministic `Converter`, framed BLAKE3 keys, outside-repo checks and atomic cache publication |
+| `x2x-title` | empty build registry; BLAKE3 lookup, startup-archive gate, PE-aware typed site resolution, synthetic SGD5 framing and CPU replay model |
 | `tests/fixtures/probe` | own synthetic probe title fixture; no game data |
-| `tests/replay` | placeholder; replay harness not implemented |
-| `scripts/play.ps1` | honest phase-0 placeholder; does not launch a title |
+| `tests/replay` | synthetic replay tests run from `x2x-title`; no GPU or D3D12 replay claimed |
+| `scripts/play.ps1` | validated launcher settings with `-WhatIf`; not executed in this development session |
 
 ## Target architecture
 
@@ -75,7 +76,7 @@ are warm-ups for the same cache, not a separate path.
 | `apps/x2x` | CLI |
 | `xtask` | asset policy, hooks |
 | `tests/fixtures/probe` | own synthetic probe title |
-| `tests/replay` | synthetic replay tests; target, currently placeholder |
+| `tests/replay` | synthetic replay tests hosted by `x2x-title` |
 
 Dependency direction: `core` is used by all; `pe <- loader`;
 `loader <- hle`; `gpu <- hle`; `shader <- gpu`; `formats <- pipeline, shader, title`;
@@ -91,7 +92,9 @@ For every `dll!function`, order is:
 3. title-shipped DLL export if not served above;
 4. generated unimplemented stub naming the import.
 
-This is **target behavior**, not implemented in phase 0.
+This order is implemented by the loader resolver. The HLE registry and host
+policy are supplied by `x2x-hle`; title execution remains opt-in through
+`run --execute`.
 
 ## Console model target
 

@@ -1337,7 +1337,12 @@ commit при старте (Task Manager → Performance → Memory → Committe
   (`tools/d3d12x_surface.txt`) против слотов, подключённых к настоящим функциям
   в `crates/x2x-gpu/src`; базовые методы объекта считаются тоже. Неподключённый
   слот логирует и падает, поэтому он не реализован. Тотал — поверхность
-  эталона. Wired ≠ полное или корректное поведение метода на GPU.
+  эталона. Владение объектом может быть разбито по файлам: группы
+  `console_<модуль>.rs` сливаются с модулем поверхности, а имена kind'ов
+  приводятся к префиксам эталона (`DescriptorHeap` → `descriptor_heap`,
+  `RootSignature` → `root_signature`, `QueryHeap` → `query_heap`,
+  `CommandSignature` → `command_signature`). Wired ≠ полное или корректное
+  поведение метода на GPU.
 
 `tools/progress.py` рендерит бейджи, treemap (`progress.svg`) и
 `progress.html`; `tools/progress_history.py` — точку на UTC-день для

@@ -75,16 +75,29 @@ impl<'a> Container<'a> {
         if count > MAX_PARTS {
             return Err(ShaderError::Malformed("implausible part count"));
         }
+        let table_end = HEADER_SIZE
+            .checked_add(4 * count)
+            .filter(|&end| end <= total)
+            .ok_or(ShaderError::Malformed("part table out of bounds"))?;
         let mut parts = Vec::with_capacity(count);
+        let mut ranges = Vec::with_capacity(count);
         for index in 0..count {
             let table_offset = HEADER_SIZE + 4 * index;
             let offset = u32_at(data, table_offset)? as usize;
+            if offset < table_end || !offset.is_multiple_of(4) {
+                return Err(ShaderError::Malformed(
+                    "part offset is not aligned past the table",
+                ));
+            }
             let fourcc = FourCC(
                 data.get(offset..offset + 4)
                     .ok_or(ShaderError::Malformed("part header out of bounds"))?
                     .try_into()
                     .expect("slice length is checked"),
             );
+            if parts.iter().any(|part: &Part<'_>| part.fourcc == fourcc) {
+                return Err(ShaderError::Malformed("duplicate part FourCC"));
+            }
             let size = u32_at(data, offset + 4)? as usize;
             let body_end = (offset + 8)
                 .checked_add(size)
@@ -92,11 +105,16 @@ impl<'a> Container<'a> {
             let body = data
                 .get(offset + 8..body_end)
                 .ok_or(ShaderError::Malformed("part data out of bounds"))?;
+            ranges.push((offset, body_end));
             parts.push(Part {
                 fourcc,
                 offset,
                 data: body,
             });
+        }
+        ranges.sort_unstable();
+        if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+            return Err(ShaderError::Malformed("overlapping parts"));
         }
         Ok(Self {
             digest,
@@ -119,6 +137,12 @@ pub(crate) fn u16_at(data: &[u8], at: usize) -> Result<u16, ShaderError> {
 pub(crate) fn u32_at(data: &[u8], at: usize) -> Result<u32, ShaderError> {
     data.get(at..at + 4)
         .map(|bytes| u32::from_le_bytes(bytes.try_into().expect("slice length is checked")))
+        .ok_or(ShaderError::Malformed("truncated"))
+}
+
+pub(crate) fn u64_at(data: &[u8], at: usize) -> Result<u64, ShaderError> {
+    data.get(at..at + 8)
+        .map(|bytes| u64::from_le_bytes(bytes.try_into().expect("slice length is checked")))
         .ok_or(ShaderError::Malformed("truncated"))
 }
 
@@ -169,5 +193,40 @@ mod tests {
         assert!(Container::parse(&bytes).is_err());
         bytes.truncate(last);
         assert!(Container::parse(&bytes).is_err());
+    }
+
+    #[test]
+    fn rejects_table_overlap_duplicates_and_overlapping_parts() {
+        let mut bytes = build(&[(FourCC::SFI0, &[0; 8])]);
+        bytes[0x1c..0x20].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(
+            Container::parse(&bytes).is_err(),
+            "table count overflow/range"
+        );
+
+        let mut duplicate = build(&[(FourCC::SFI0, &[0; 8]), (FourCC::SFI0, &[0; 8])]);
+        let second = HEADER_SIZE + 4;
+        let offset = u32::from_le_bytes(duplicate[second..second + 4].try_into().unwrap());
+        let first_offset = u32::from_le_bytes(duplicate[HEADER_SIZE..][..4].try_into().unwrap());
+        duplicate[second..second + 4].copy_from_slice(&first_offset.to_le_bytes());
+        assert!(offset > 0);
+        assert!(Container::parse(&duplicate).is_err(), "duplicate FourCC");
+
+        let mut overlap = build(&[(FourCC::SFI0, &[0; 16]), (FourCC::HASH, &[0; 16])]);
+        let second = HEADER_SIZE + 4;
+        let first = u32::from_le_bytes(overlap[HEADER_SIZE..][..4].try_into().unwrap());
+        overlap[second..second + 4].copy_from_slice(&(first + 1).to_le_bytes());
+        assert!(
+            Container::parse(&overlap).is_err(),
+            "overlap and misalignment"
+        );
+    }
+
+    #[test]
+    fn rejects_parts_inside_the_offset_table() {
+        let bytes = build(&[(FourCC::SFI0, &[0; 8])]);
+        let mut header = bytes;
+        header[HEADER_SIZE..HEADER_SIZE + 4].copy_from_slice(&(HEADER_SIZE as u32).to_le_bytes());
+        assert!(Container::parse(&header).is_err());
     }
 }

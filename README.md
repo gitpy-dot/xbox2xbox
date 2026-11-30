@@ -27,12 +27,23 @@ title, but no platform fix may special-case it.
 
 ## Status
 
-**Phase 1 has begun.** `x2x inspect` and `x2x census` can inspect a supplied
-AMD64 PE32+ image without mapping or running it; the loader can prepare an
-inert copy. The architecture, contracts and roadmap are specified in
-[AGENTS.md](AGENTS.md); the remaining crates are built out phase by phase. The
-badges above are measured from the source tree and update automatically — see
-[Progress](#progress-tracking) for what they count.
+**Platform foundations are implemented and CPU-tested; the project is not yet
+playable.** The CLI provides read-only inspection, symbol census, shader
+inspection/translation warm-up, synthetic replay, configuration checks and
+map-only `x2x run`. The loader performs inert preparation, Windows mapping and
+binding, title-DLL loading, TLS redirection, generated thunks, crash reporting
+and thread lifecycle. `x2x run --execute` initializes the HLE runtime and can
+start a caller-supplied image, but no game was launched during development.
+The HLE registry, host policy, offline user/package/save paths, formats,
+content-addressed pipeline cache and synthetic title/replay contracts have CPU
+tests. Deterministic SM 6.6 DXIL emission covers an explicitly bounded,
+resourceless wave32 pixel/compute subset; complete GFX10→DXIL lowering,
+host-backed world rendering and real-title acceptance remain incomplete. No
+title is claimed playable and no real GPU was used for verification. Tests use
+synthetic images and the project's own probe only. The architecture, contracts and roadmap are specified in
+[AGENTS.md](AGENTS.md).
+The badges above are measured from the source tree and update automatically —
+see [Progress](#progress-tracking) for what they count.
 
 ## How it works
 
@@ -42,12 +53,12 @@ badges above are measured from the source tree and update automatically — see
 | `x2x-pe` | read-only PE32+ and import-library analysis |
 | `x2x-loader` | map, bind and start the title image; TLS redirect; crash reporter |
 | `x2x-hle` | console system APIs (`src/modules/`, one file per DLL), host pass-through policy |
-| `x2x-gpu` | D3D12.X objects and command lists over host D3D12 |
-| `x2x-shader` | console shader containers → DXIL: `gfx10` decode, IR/structure/range/resource analysis, `emit` |
-| `x2x-formats` | texture tiling, BCPack, XMA2, Opus, zlib |
+| `x2x-gpu` | raw console COM device identity/base methods with typed missing slots; CPU-checked contracts; explicit Windows host device/queue/fence/list and renderer-port second view; console heap/resource ownership and allocation queries without host GPU resources; console command lists record accepted calls into a CPU log (slot, name, scalar arguments) that reset clears; CPU-only console descriptor heaps with RTV/DSV/CBV/SRV/UAV/placed/sampler view records and simple/ranged descriptor copies into title memory, copyable upload footprints for buffers and textures, root-signature, query-heap, command-signature and pipeline-state objects; console DXGI device/adapter/factory/output COM objects answering identity and enumeration queries, reporting the title memory split and one display mode (`X2X_DISPLAY_MODE` overrides its size); CPU frame pacing on `Instant` with per-kind ticks, absolute scheduling and an optional environment override (event offsets are ignored, no statistics are kept, and the reference's single-display drift is not fixed); remaining console methods and world rendering are incomplete |
+| `x2x-shader` | console shader containers, GFX10 decode, SSA/structure/resource analysis and deterministic SM 6.6 DXIL for a bounded resourceless wave32 PS/CS subset |
+| `x2x-formats` | texture tiling, BCPack BC1–BC7, XMA2, mono/multichannel Opus, zlib |
 | `x2x-pipeline` | converter trait, content-addressed cache |
 | `x2x-title` | the only place title-specific knowledge lives |
-| `apps/x2x` | CLI: `inspect`, `census`, `lib-exports`, `shader-info`, `translate`, `run`, `config` |
+| `apps/x2x` | CLI: `inspect`, `census`, `lib-exports`, `shader-info`, `translate`, `shaders`, `warm`, `run`, `replay`, `config` |
 
 ## Progress tracking
 
@@ -72,7 +83,10 @@ about whether a title runs. Three metrics:
   implemented when its slot calls a real function; the base object methods count
   too. A slot left unwired logs and fails, so it counts as not implemented. The
   total is the reference surface, so the whole planned surface shows as todo until
-  it lands. Wired means the slot calls a real function; it does not mean the
+  it lands. Object ownership may be split across files: `console_<module>.rs`
+  counts toward the surface module, and object-kind names are normalized to the
+  reference prefixes (`DescriptorHeap` → `descriptor_heap`, and so on). Wired means
+  the slot calls a real function; it does not mean the
   method's GPU behavior is complete or correct.
 
 [`tools/progress.py`](tools/progress.py) renders the badges, the treemap and
@@ -85,9 +99,11 @@ posts a delta report on pull requests that touch the measured sources.
 ## Building
 
 A Rust toolchain and the Visual Studio Build Tools ("Desktop development with
-C++" workload, for the MSVC linker and Windows SDK) are required. The build and
-test instructions live in [AGENTS.md](AGENTS.md); tests use synthetic fixtures and
-require neither a game nor a GPU.
+C++" workload, for the MSVC linker and Windows SDK) are required for the pinned
+target. Tests use synthetic fixtures and require neither a game nor a GPU. On a
+machine without MSVC Build Tools, an installed GNU host toolchain can run the
+CPU-only suite for development, but it does not replace the MSVC CI checks.
+The build and test instructions live in [AGENTS.md](AGENTS.md).
 
 ## Legal
 
@@ -103,3 +119,13 @@ endorsed by Microsoft Corporation. "Xbox" is a trademark of Microsoft Corporatio
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
+
+The texture, BCPack, XMA2 and pipeline-cache implementations are ported from
+the GPL-3.0-or-later VIctory-7900XTX `victory-formats`/`victory-pipeline` code.
+The raw D3D12.X object/device ABI and its HLE bridge are ported from
+`victory-gpu`/`victory-hle`. Upstream attribution and license notices are
+retained in those modules. Texture swizzle patterns follow AMD addrlib (MIT),
+and the XMA2 Huffman/level tables follow FFmpeg
+(LGPL-2.1-or-later, used under GPL-3.0-or-later). Third-party dependencies
+retain their own licenses. The approved BCPack table blob is the separate,
+documented exception in [docs/asset-policy.md](docs/asset-policy.md).

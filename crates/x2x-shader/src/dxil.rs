@@ -61,6 +61,8 @@ pub struct DxilProgram<'a> {
     pub bitcode: &'a [u8],
     pub prefix: &'a [u8],
     pub trailer: &'a [u8],
+    /// Complete DXIL part data, retained for structured XDAT/xbop parsing.
+    pub part: &'a [u8],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -107,16 +109,31 @@ impl<'a> DxilProgram<'a> {
             bitcode,
             prefix,
             trailer: &part[end..],
+            part,
         })
     }
 
     pub fn is_standard_layout(&self) -> bool {
         self.prefix.is_empty() && self.trailer.is_empty()
     }
+
+    /// Parses XDAT and its indexed `xbop` blob. Unlike a byte search, this
+    /// rejects truncated tables, overlapping blobs and false `xbop` strings
+    /// in arbitrary trailer data.
+    pub fn xbox_metadata(&self) -> Result<crate::xbox::XboxMetadata<'a>, ShaderError> {
+        crate::xbox::metadata(self.part)
+    }
+
     pub fn xbox_extras(&self) -> XboxExtras {
-        XboxExtras {
-            xdat: self.prefix.starts_with(b"XDAT"),
-            xbop: self.trailer.windows(4).any(|window| window == b"xbop"),
+        match self.xbox_metadata() {
+            Ok(metadata) => XboxExtras {
+                xdat: metadata.xdat.is_some(),
+                xbop: metadata.xbop.is_some(),
+            },
+            Err(_) => XboxExtras {
+                xdat: self.prefix.starts_with(b"XDAT"),
+                xbop: false,
+            },
         }
     }
 }
@@ -163,8 +180,15 @@ mod tests {
     #[test]
     fn detects_xbox_layout() {
         let bitcode = fake_bitcode();
-        let xdat = b"XDAT\x01\0\0\0";
         let trailer = b"xbop\x02\0\0\0";
+        let blob_offset = 24 + 24 + bitcode.len();
+        let mut xdat = Vec::new();
+        xdat.extend_from_slice(b"XDAT");
+        xdat.extend_from_slice(&1u32.to_le_bytes());
+        xdat.extend_from_slice(&0x24u32.to_le_bytes());
+        for value in [0x0au32, blob_offset as u32, trailer.len() as u32] {
+            xdat.extend_from_slice(&value.to_le_bytes());
+        }
         let size = 24 + xdat.len() + bitcode.len() + trailer.len();
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&((5u32 << 16) | 0x65).to_le_bytes());
@@ -173,7 +197,8 @@ mod tests {
         bytes.extend_from_slice(&0x105u32.to_le_bytes());
         bytes.extend_from_slice(&(16 + xdat.len() as u32).to_le_bytes());
         bytes.extend_from_slice(&(bitcode.len() as u32).to_le_bytes());
-        bytes.extend_from_slice(xdat);
+        bytes.resize(24, 0);
+        bytes.extend_from_slice(&xdat);
         bytes.extend_from_slice(&bitcode);
         bytes.extend_from_slice(trailer);
         let program = DxilProgram::parse(&bytes).unwrap();
@@ -186,7 +211,22 @@ mod tests {
                 xbop: true
             }
         );
+        assert_eq!(
+            program.xbox_metadata().unwrap().xbop.unwrap().payload,
+            &trailer[4..]
+        );
         assert_eq!(program.bitcode, bitcode);
+    }
+
+    #[test]
+    fn does_not_treat_an_unindexed_trailer_string_as_xbop() {
+        let mut bytes = build_standard(5, (6, 5), 0x105, &fake_bitcode());
+        bytes.extend_from_slice(b"padding xbop");
+        bytes.resize(bytes.len().next_multiple_of(4), 0);
+        let size = (bytes.len() / 4) as u32;
+        bytes[4..8].copy_from_slice(&size.to_le_bytes());
+        let program = DxilProgram::parse(&bytes).unwrap();
+        assert!(!program.xbox_extras().xbop);
     }
     #[test]
     fn rejects_missing_bitcode_magic() {

@@ -8,6 +8,15 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+opus-pure.workspace = true
+x2x-formats.workspace = true
+x2x-gpu.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[features]
+diagnostics = []
 
 [lints]
 workspace = true
