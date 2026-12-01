@@ -32,7 +32,8 @@ mod executable_probe {
         ".byte 0",
     );
 
-    /// The loader redirects this image's TLS index after mapping.
+    /// MSVC's TLS support object supplies its own index.
+    #[cfg(target_env = "gnu")]
     #[used]
     #[unsafe(export_name = "_tls_index")]
     static mut TLS_INDEX: u32 = 0;

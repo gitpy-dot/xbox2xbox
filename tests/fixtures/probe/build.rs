@@ -17,7 +17,9 @@ fn main() {
 
             // The executable is a no-std PE with our own entry point, so loading
             // it as a DLL and calling that entry cannot make the host CRT exit.
-            println!("cargo:rustc-link-arg-bin=probe-exe=/NODEFAULTLIB");
+            // Pull in the SDK/CRT TLS directory for our static TLS section.
+            println!("cargo:rustc-link-arg-bin=probe-exe=/INCLUDE:_tls_used");
+            println!("cargo:rustc-link-arg-bin=probe-exe=/SUBSYSTEM:CONSOLE");
             println!("cargo:rustc-link-arg-bin=probe-exe=/ENTRY:probe_entry");
             println!("cargo:rustc-link-arg-bin=probe-exe=/STACK:8388608");
         }
