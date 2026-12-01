@@ -1,0 +1,20 @@
+[package]
+name = "x2x-probe-title"
+description = "Minimal synthetic title-shipped DLL for loader tests"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "x2x_probe_title"
+path = "../src/title.rs"
+crate-type = ["cdylib"]
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "warn"

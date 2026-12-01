@@ -1,3 +1,7 @@
+[workspace]
+members = ["title-dll"]
+resolver = "3"
+
 [package]
 name = "probe"
 description = "Synthetic stand-in title for loader tests. Never a real game file."

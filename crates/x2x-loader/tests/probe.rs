@@ -140,7 +140,7 @@ __attribute__((used)) u32_t probe_entry(void) {
             "x86_64-pc-windows-gnu"
         };
         let output = Command::new(&cargo)
-            .args(["build", "--offline"])
+            .args(["build", "--offline", "--locked", "--workspace"])
             .args([
                 "--manifest-path",
                 root.join("tests/fixtures/probe/Cargo.toml")
@@ -151,8 +151,7 @@ __attribute__((used)) u32_t probe_entry(void) {
                 "--target-dir",
                 target.to_str().unwrap(),
                 "--lib",
-                "--bin",
-                "probe-exe",
+                "--bins",
             ])
             .output()
             .map_err(|error| format!("building the synthetic probe: {error}"))?;
@@ -161,28 +160,6 @@ __attribute__((used)) u32_t probe_entry(void) {
                 "building the synthetic probe failed:\n{}\n{}",
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
-            ));
-        }
-        let title_output = Command::new(&cargo)
-            .args(["build", "--offline"])
-            .args([
-                "--manifest-path",
-                root.join("tests/fixtures/probe/title/Cargo.toml")
-                    .to_str()
-                    .unwrap(),
-                "--target",
-                target_triple,
-                "--target-dir",
-                target.to_str().unwrap(),
-                "--lib",
-            ])
-            .output()
-            .map_err(|error| format!("building the synthetic title DLL: {error}"))?;
-        if !title_output.status.success() {
-            return Err(format!(
-                "building the synthetic title DLL failed:\n{}\n{}",
-                String::from_utf8_lossy(&title_output.stdout),
-                String::from_utf8_lossy(&title_output.stderr)
             ));
         }
         let debug = target.join(target_triple).join("debug");
