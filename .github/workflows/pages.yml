@@ -4,8 +4,10 @@ on:
   push:
     branches: [main]
     paths:
+      - crates/x2x-hle/**
+      - crates/x2x-shader/**
+      - crates/x2x-gpu/**
       - .github/workflows/pages.yml
-      - .github/workflows/pages-progress.yml
       - tools/progress.py
       - tools/progress_history.py
       - tools/hle_surface.txt
@@ -32,7 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: main
+          ref: ${{ github.event_name == 'push' && github.sha || 'main' }}
           fetch-depth: 0
       - name: Measure current progress
         run: python3 tools/progress.py "$RUNNER_TEMP/site"

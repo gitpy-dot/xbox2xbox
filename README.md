@@ -53,8 +53,9 @@ host-backed world rendering and real-title acceptance remain incomplete. No
 title is claimed playable. Tests use synthetic images and the project's own
 probe. The architecture, contracts and roadmap are specified in
 [AGENTS.md](AGENTS.md).
-The badges above are measured from the source tree and update automatically —
-see [Progress](#progress-tracking) for what they count.
+The badges above show the last published measurement of `main`. See
+[Progress](#progress-tracking) for what they count and how to measure another
+branch.
 
 ## How it works
 
@@ -104,8 +105,10 @@ about whether a title runs. Three metrics:
 [`progress.html`](https://torvaldsdev.github.io/xbox2xbox/progress.html);
 [`tools/progress_history.py`](tools/progress_history.py) renders one point per UTC
 day for [`history.html`](https://torvaldsdev.github.io/xbox2xbox/history.html).
-GitHub Actions regenerates the site on relevant pushes to `main` and daily, and
-posts a delta report on pull requests that touch the measured sources.
+GitHub Actions publishes the site on changes to measured sources or generators
+on `main` and refreshes the rolling history daily. Pull requests that touch the
+measured sources get a delta report. Run `python tools/progress.py target/progress`
+to generate the badges and map for the branch currently checked out.
 
 ## Building
 

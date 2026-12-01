@@ -455,7 +455,6 @@ xbox/                        # корень = C:\Users\seant\Desktop\xbox
 │   ├── ci.yml
 │   ├── progress-report.yml   # PR: дельта прогресса base→head
 │   ├── progress-comment.yml  # постит/обновляет комментарий прогресса в PR
-│   ├── pages-progress.yml    # push в main: перегенерация, деплой при изменении
 │   └── pages.yml             # сборка сайта прогресса → GitHub Pages
 ├── docs/
 │   ├── architecture.md
@@ -1348,9 +1347,9 @@ commit при старте (Task Manager → Performance → Memory → Committe
 `progress.html`; `tools/progress_history.py` — точку на UTC-день для
 `history.html`. Скелет без крейтов меряется честно (exports 0/149, opcodes
 0/тотал, D3D12.X 0/700). Workflow: `progress-report.yml` (PR-дельта base→head через
-`--compare`), `progress-comment.yml` (комментарий в PR), `pages-progress.yml`
-(push в main: перегенерация и деплой только при изменении `progress.json`),
-`pages.yml` (полная сборка сайта, ежедневно и вручную). Бейджи и карта в
+`--compare`), `progress-comment.yml` (комментарий в PR), `pages.yml`
+(публикация из main при изменениях измеряемых исходников и генераторов,
+а также ежедневно и вручную). Бейджи и карта в
 README ведут на `torvaldsdev.github.io/xbox2xbox`. Меняешь правила счёта —
 обнови этот раздел и README; `rdna_isa.txt` не правь вручную.
 
