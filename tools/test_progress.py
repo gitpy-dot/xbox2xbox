@@ -1,9 +1,19 @@
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
 import progress
+import progress_history
+
+
+class WeeklyProgressTests(unittest.TestCase):
+    def test_change_expires_after_seven_utc_days_without_a_commit(self):
+        points = [{"date": "2026-11-25", "exports": {"done": 0}},
+                  {"date": "2026-12-01", "exports": {"done": 149}}]
+        self.assertEqual(progress_history.gained(points, 7, date(2026, 12, 7)), 149)
+        self.assertEqual(progress_history.gained(points, 7, date(2026, 12, 8)), 0)
 
 
 class GpuProgressTests(unittest.TestCase):

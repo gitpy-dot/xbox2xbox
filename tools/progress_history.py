@@ -256,19 +256,18 @@ def chart(points):
     return "\n".join(out)
 
 
-def gained(points, days):
-    last = date.fromisoformat(points[-1]["date"])
-    before = [p for p in points if (last - date.fromisoformat(p["date"])).days >= days]
+def gained(points, days, as_of):
+    before = [p for p in points if (as_of - date.fromisoformat(p["date"])).days >= days]
     start = before[-1] if before else points[0]
     return points[-1]["exports"]["done"] - start["exports"]["done"]
 
 
-def weekly_badge(points):
-    value = f"{gained(points, 7):+,} exports"
+def weekly_badge(points, week):
+    value = f"{week:+,} exports"
     return progress.badge("implemented in 7 days", points[-1]["exports"], value, "#2f81f7")
 
 
-def daily(points):
+def daily(points, week):
     bars = [(p["date"], p["exports"]["done"] - q["exports"]["done"]) for q, p in zip(points, points[1:])]
     if not bars:
         return ""
@@ -293,7 +292,6 @@ def daily(points):
         label = labelled(date.fromisoformat(day), len(bars))
         if label:
             out.append(f'<text x="{x + slot / 2:.1f}" y="{top + 168}" text-anchor="middle" font-size="11" fill="{MUTED}">{label}</text>')
-    week = gained(points, 7)
     out.append(f'<text x="{WIDTH - RIGHT + 8}" y="{top + 16}" fill="{TEXT}" font-weight="bold">Last 7 days {week:+,}</text>'
                f'<text x="{WIDTH - RIGHT + 8}" y="{top + 34}" fill="{MUTED}">Last day {bars[-1][1]:+,}</text>')
     out.append(SVG_STYLE)
@@ -301,7 +299,7 @@ def daily(points):
     return "\n".join(out)
 
 
-def page(points, ref="HEAD"):
+def page(points, ref, week):
     changes = ["n/a"] + [f'{p["exports"]["done"] - q["exports"]["done"]:+,}' for q, p in zip(points, points[1:])]
     rows = "\n".join(
         f'<tr><td>{p["date"]}</td><td>{p["exports"]["done"]}/{p["exports"]["total"]}</td>'
@@ -322,7 +320,7 @@ def page(points, ref="HEAD"):
         '</head><body class="history-theme">',
         '<h1>Progress history</h1>',
         chart(points),
-        daily(points),
+        daily(points, week),
         '<p>Each panel has its own scale: the solid line is what is implemented, the dashed line the parity target. '
         'HLE exports and D3D12.X methods are counted against the reference layer\'s parity surfaces '
         f'(<a href="{progress.SOURCE}/tools/hle_surface.txt">tools/hle_surface.txt</a>, '
@@ -381,12 +379,14 @@ def main(argv=None):
         parser.error(str(error))
     if not points:
         parser.error("no commit with a measurable tree")
+    as_of = date.fromisoformat(args.until) if args.until else datetime.now(timezone.utc).date()
+    week = gained(points, 7, as_of)
     try:
         args.output.mkdir(parents=True, exist_ok=True)
         (args.output / "history.json").write_text(json.dumps(points, indent=2), encoding="utf-8")
         (args.output / "history.svg").write_text(chart(points) + "\n", encoding="utf-8")
-        (args.output / "history.html").write_text(page(points, args.ref), encoding="utf-8")
-        (args.output / "badge-week.svg").write_text(weekly_badge(points), encoding="utf-8")
+        (args.output / "history.html").write_text(page(points, args.ref, week), encoding="utf-8")
+        (args.output / "badge-week.svg").write_text(weekly_badge(points, week), encoding="utf-8")
         if args.csv:
             with (args.output / "history.csv").open("w", encoding="utf-8", newline="") as output:
                 writer = csv.writer(output)
