@@ -36,11 +36,22 @@ and thread lifecycle. `x2x run --execute` initializes the HLE runtime and can
 start a caller-supplied image, but no game was launched during development.
 The HLE registry, host policy, offline user/package/save paths, formats,
 content-addressed pipeline cache and synthetic title/replay contracts have CPU
-tests. Deterministic SM 6.6 DXIL emission covers an explicitly bounded,
-resourceless wave32 pixel/compute subset; complete GFX10→DXIL lowering,
+tests. Opt-in host D3D12 smoke tests also passed on WARP and an AMD Radeon
+RX 7600, covering device, heap, buffer and descriptor creation, plus empty
+command-list submission and fence synchronization. A WARP-only smoke clears a
+256-byte UAV buffer and verifies its readback. A real-GPU-only smoke draws a
+synthetic three-vertex triangle into a 64x64 offscreen render target, copies it
+to a readback buffer and verifies all 4096 pixels. It then copies a 60-byte
+vertex payload from an upload buffer into a default-heap vertex buffer, binds
+it through a real `POSITION`/`COLOR` input layout, draws again and verifies all
+4096 pixels; it rejects WARP explicitly. `X2X_GPU_DRAW_VISIBLE=1` also opens a
+512x512 synthetic Win32 window, presents a separate smaller triangle centered on
+a black background and waits for the window to close. The offscreen readback
+checks are unchanged. No title was launched.
+Deterministic SM 6.6 DXIL emission covers an explicitly bounded, resourceless wave32 pixel/compute subset; complete GFX10→DXIL lowering,
 host-backed world rendering and real-title acceptance remain incomplete. No
-title is claimed playable and no real GPU was used for verification. Tests use
-synthetic images and the project's own probe only. The architecture, contracts and roadmap are specified in
+title is claimed playable. Tests use synthetic images and the project's own
+probe. The architecture, contracts and roadmap are specified in
 [AGENTS.md](AGENTS.md).
 The badges above are measured from the source tree and update automatically —
 see [Progress](#progress-tracking) for what they count.

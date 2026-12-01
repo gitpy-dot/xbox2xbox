@@ -13,14 +13,17 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, D3D12_DESCRIPTOR_HEAP_FLAGS,
     D3D12_DESCRIPTOR_HEAP_TYPE, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
     D3D12_DESCRIPTOR_HEAP_TYPE_DSV, D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
-    D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, D3D12_GPU_DESCRIPTOR_HANDLE, D3D12_RENDER_TARGET_VIEW_DESC,
-    D3D12_REQ_CONSTANT_BUFFER_ELEMENT_COUNT, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
-    D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-    D3D12_RESOURCE_FLAGS, D3D12_SAMPLER_DESC, D3D12_SHADER_RESOURCE_VIEW_DESC,
+    D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, D3D12_DSV_DIMENSION_TEXTURE2D, D3D12_GPU_DESCRIPTOR_HANDLE,
+    D3D12_RENDER_TARGET_VIEW_DESC, D3D12_REQ_CONSTANT_BUFFER_ELEMENT_COUNT,
+    D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_FLAGS,
+    D3D12_RTV_DIMENSION_TEXTURE2D, D3D12_SAMPLER_DESC, D3D12_SHADER_RESOURCE_VIEW_DESC,
     D3D12_SRV_DIMENSION_BUFFER, D3D12_UAV_DIMENSION_BUFFER, D3D12_UNORDERED_ACCESS_VIEW_DESC,
     ID3D12DescriptorHeap, ID3D12Device, ID3D12Resource,
 };
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_FLOAT;
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R32_FLOAT,
+};
 use windows::core::Interface;
 
 use crate::host::{HostDevice, HostError, HostResult};
@@ -389,23 +392,47 @@ impl HostDescriptorHeap {
         Ok(())
     }
 
+    fn null_rtv_desc() -> D3D12_RENDER_TARGET_VIEW_DESC {
+        D3D12_RENDER_TARGET_VIEW_DESC {
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            ViewDimension: D3D12_RTV_DIMENSION_TEXTURE2D,
+            ..Default::default()
+        }
+    }
+
     /// Writes a null render-target view.
     pub fn create_null_rtv(&self, index: u32) -> HostResult<()> {
         self.require_kind(HostDescriptorKind::Rtv)?;
         let handle = self.cpu_handle(index)?;
-        // SAFETY: this heap retains its device and the checked heap handle lives
-        // through this synchronous null-descriptor call.
-        unsafe { self.device.CreateRenderTargetView(None, None, handle) };
+        let desc = Self::null_rtv_desc();
+        // SAFETY: a null resource with an explicit typed description is the
+        // D3D12 null-descriptor contract, and the checked handle stays live.
+        unsafe {
+            self.device
+                .CreateRenderTargetView(None, Some(&desc), handle)
+        };
         Ok(())
+    }
+
+    fn null_dsv_desc() -> D3D12_DEPTH_STENCIL_VIEW_DESC {
+        D3D12_DEPTH_STENCIL_VIEW_DESC {
+            Format: DXGI_FORMAT_D32_FLOAT,
+            ViewDimension: D3D12_DSV_DIMENSION_TEXTURE2D,
+            ..Default::default()
+        }
     }
 
     /// Writes a null depth-stencil view.
     pub fn create_null_dsv(&self, index: u32) -> HostResult<()> {
         self.require_kind(HostDescriptorKind::Dsv)?;
         let handle = self.cpu_handle(index)?;
-        // SAFETY: this heap retains its device and the checked heap handle lives
-        // through this synchronous null-descriptor call.
-        unsafe { self.device.CreateDepthStencilView(None, None, handle) };
+        let desc = Self::null_dsv_desc();
+        // SAFETY: a null resource with an explicit typed description is the
+        // D3D12 null-descriptor contract, and the checked handle stays live.
+        unsafe {
+            self.device
+                .CreateDepthStencilView(None, Some(&desc), handle)
+        };
         Ok(())
     }
 
@@ -517,6 +544,17 @@ pub(crate) fn validate_cbv(desc: D3D12_CONSTANT_BUFFER_VIEW_DESC) -> HostResult<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn null_rtv_and_dsv_descriptions_are_explicit() {
+        let rtv = HostDescriptorHeap::null_rtv_desc();
+        assert_eq!(rtv.Format, DXGI_FORMAT_R8G8B8A8_UNORM);
+        assert_eq!(rtv.ViewDimension, D3D12_RTV_DIMENSION_TEXTURE2D);
+
+        let dsv = HostDescriptorHeap::null_dsv_desc();
+        assert_eq!(dsv.Format, DXGI_FORMAT_D32_FLOAT);
+        assert_eq!(dsv.ViewDimension, D3D12_DSV_DIMENSION_TEXTURE2D);
+    }
 
     #[test]
     fn descriptor_layout_checks_bounds_and_overflow() {

@@ -44,6 +44,74 @@ probe integration tests remain unfinished.
 No game files, generated shader dumps, title-derived snippets, screenshots,
 caches or logs are included. Known shortcuts are in [shortcuts.md](shortcuts.md).
 
+## Host D3D12 smoke — 2026-11-30
+
+The opt-in host D3D12 smoke tests passed on Microsoft Basic Render Driver (WARP)
+and an AMD Radeon RX 7600. The resource smoke verifies host device creation,
+one explicit heap, committed and placed buffers, shader-visible CBV/SRV/UAV
+descriptors, and null RTV/DSV descriptors. The queue smoke creates a graphics
+queue, fence and command list, submits an empty list, signals and waits for the
+fence, then resets the list. Neither test renders a frame, loads a title or
+exercises the world path.
+
+A separate WARP-only smoke creates a 256-byte `R32_UINT` UAV buffer and a
+readback buffer, records `ClearUnorderedAccessViewUint`, transitions the source
+to `COPY_SOURCE`, copies it into the readback heap, waits for a fence, maps the
+readback resource and compares all 256 bytes. It pins the observed 1D-buffer
+clear rule: the first clear component repeats while the y/z components remain
+zero. `HostDevice::create` receives explicit `warp: true` options and the test
+asserts that the selected adapter is software, so environment variables cannot
+silently select hardware. It issues no draw, dispatch or present operation.
+
+A separate real-GPU smoke compiled two synthetic HLSL programs at runtime
+(`vs_5_0` and `ps_5_0`), created an empty root signature and graphics pipeline,
+and drew a three-vertex fullscreen triangle into a 64x64 offscreen
+`R8G8B8A8_UNORM` render target. It recorded an RTV clear, the draw, a
+render-target-to-copy-source barrier and a texture-to-buffer copy, submitted the
+list, waited for a fence, mapped the readback buffer and verified all 4096
+pixels as `[255, 128, 64, 255]`. The test ran on an AMD Radeon RX 7600 and
+explicitly rejects a software adapter.
+
+The same test now exercises actual vertex fetching. It creates a 60-byte upload
+buffer and a 60-byte default-heap buffer, writes three synthetic vertices with a
+20-byte stride (`float2 POSITION` plus `float3 COLOR`), records
+`CopyBufferRegion`, transitions the destination to
+`VERTEX_AND_CONSTANT_BUFFER`, binds it through `IASetVertexBuffers`, and draws
+through a matching input layout and root signature. The second readback again
+verified all 4096 pixels on the RX 7600. The wrapper checks the 32-slot input
+range, buffer device and dimension, four-byte offset alignment, nonzero size and
+stride, checked bounds and GPU-address overflow; CPU tests cover those rejects.
+The first vertex run caught an incorrect test-only color offset of 12 bytes;
+`float2 POSITION` places `COLOR` at byte 8. No large staging buffer, title file,
+game asset or world resource is involved.
+
+The initial pass uses no vertex buffer, swap chain or present operation.
+`X2X_GPU_DRAW_VISIBLE=1` additionally creates a 512x512 Win32 window and
+flip-model swap chain. That branch compiles a second vertex shader, creates a
+separate pipeline and draws a smaller orange triangle centered on a black
+background. It presents once and waits in the window message loop until the
+user closes the window; both offscreen readback checks remain unchanged.
+
+The synthetic input-layout and vertex-binding scenario is informed by
+VIctory-7900XTX's `crates/victory-gpu/tests/replay.rs` `PLAIN` test and the
+offscreen helper in `crates/victory-shader/src/emit/host.rs`. xbox2xbox uses its
+own checked wrapper and upload-copy-default-buffer path rather than copying the
+reference renderer or its direct upload-heap binding shortcut.
+
+The first hardware run also exposed an incorrect CPU check that required every
+placed buffer footprint to have height and depth one. A placed footprint for a
+texture-to-buffer copy must retain the source texture dimensions, while its row
+pitch times height times depth must fit inside the destination buffer. The check
+now validates nonzero dimensions, checked footprint arithmetic and buffer bounds;
+a CPU regression covers a 256x128 texture footprint and an out-of-bounds variant.
+
+The first hardware run exposed `DXGI_ERROR_DEVICE_REMOVED` at null DSV
+creation. The D3D12 contract requires at least one of resource or description;
+a null resource needs an explicit typed description. Null RTV and DSV creation
+now supplies a 2D description instead of passing null for both arguments. A
+CPU regression test pins those descriptions, and the hardware smoke verifies
+the corrected calls.
+
 ## Imported implementation provenance
 
 The PE32+ image, layout and COFF import-library readers in `x2x-pe`

@@ -22,8 +22,8 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_RESOURCE_DIMENSION_TEXTURE3D, D3D12_RESOURCE_STATES, D3D12_RESOURCE_TRANSITION_BARRIER,
     D3D12_TEXTURE_COPY_LOCATION, D3D12_TEXTURE_COPY_LOCATION_0,
     D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-    ID3D12CommandAllocator, ID3D12CommandList, ID3D12CommandQueue, ID3D12Device,
-    ID3D12GraphicsCommandList, ID3D12PipelineState, ID3D12Resource,
+    D3D12_VERTEX_BUFFER_VIEW, ID3D12CommandAllocator, ID3D12CommandList, ID3D12CommandQueue,
+    ID3D12Device, ID3D12GraphicsCommandList, ID3D12PipelineState, ID3D12Resource,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_UNKNOWN};
 use windows::core::Interface;
@@ -78,6 +78,26 @@ fn validate_allocator_reset(
         ));
     }
     Ok(())
+}
+
+/// A checked range within a host buffer, bound as one input-assembler vertex stream.
+pub struct HostVertexBufferView<'a> {
+    resource: &'a HostResource,
+    offset: u64,
+    size: u32,
+    stride: u32,
+}
+
+impl<'a> HostVertexBufferView<'a> {
+    /// Creates a view description; bounds and alignment are checked when recorded.
+    pub const fn new(resource: &'a HostResource, offset: u64, size: u32, stride: u32) -> Self {
+        Self {
+            resource,
+            offset,
+            size,
+            stride,
+        }
+    }
 }
 
 /// An owned host command list together with its allocator and completion state.
@@ -440,6 +460,55 @@ impl HostCommandList {
         };
         release_raw_copy_location(raw_dst);
         release_raw_copy_location(raw_src);
+        Ok(())
+    }
+
+    /// Binds a consecutive range of input-assembler vertex-buffer slots.
+    ///
+    /// An empty slice clears the requested slot range. Every nonempty view must
+    /// name a checked buffer range from this list's device.
+    pub fn set_vertex_buffers(
+        &mut self,
+        start_slot: u32,
+        views: &[HostVertexBufferView<'_>],
+    ) -> HostResult<()> {
+        self.require_draw_list()?;
+        validate_vertex_buffer_slots(start_slot, views.len())?;
+        let mut raw = Vec::with_capacity(views.len());
+        for view in views {
+            self.require_resource_device(view.resource)?;
+            if view.resource.desc().Dimension != D3D12_RESOURCE_DIMENSION_BUFFER {
+                return Err(HostError::ValidationFailed(
+                    "vertex buffers require buffer resources",
+                ));
+            }
+            validate_vertex_buffer_view(
+                view.resource.desc().Width,
+                view.offset,
+                view.size,
+                view.stride,
+            )?;
+            let location = view
+                .resource
+                .gpu_virtual_address()
+                .checked_add(view.offset)
+                .filter(|address| *address != 0)
+                .ok_or(HostError::ValidationFailed(
+                    "vertex-buffer GPU address overflows or is null",
+                ))?;
+            raw.push(D3D12_VERTEX_BUFFER_VIEW {
+                BufferLocation: location,
+                SizeInBytes: view.size,
+                StrideInBytes: view.stride,
+            });
+        }
+        // SAFETY: the graphics list is open, the slot range and every view passed
+        // validation, all resources belong to its device, and `raw` stays alive
+        // for this synchronous call. D3D12 retains resource references it records.
+        unsafe {
+            self.list
+                .IASetVertexBuffers(start_slot, (!raw.is_empty()).then_some(raw.as_slice()));
+        }
         Ok(())
     }
 
@@ -887,8 +956,32 @@ fn validate_buffer_range(width: u64, offset: u64, size: u64) -> HostResult<()> {
         .filter(|end| *end <= width)
         .map(|_| ())
         .ok_or(HostError::ValidationFailed(
-            "buffer copy range is outside the resource",
+            "buffer range is outside the resource",
         ))
+}
+
+fn validate_vertex_buffer_slots(start_slot: u32, count: usize) -> HostResult<()> {
+    const SLOT_COUNT: u32 = 32;
+    if start_slot >= SLOT_COUNT || count > usize::try_from(SLOT_COUNT - start_slot).unwrap_or(0) {
+        return Err(HostError::ValidationFailed(
+            "vertex-buffer slot range exceeds the input assembler",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_vertex_buffer_view(width: u64, offset: u64, size: u32, stride: u32) -> HostResult<()> {
+    if size == 0 || stride == 0 {
+        return Err(HostError::ValidationFailed(
+            "vertex-buffer size and stride must be nonzero",
+        ));
+    }
+    if !offset.is_multiple_of(4) {
+        return Err(HostError::ValidationFailed(
+            "vertex-buffer offset requires four-byte alignment",
+        ));
+    }
+    validate_buffer_range(width, offset, u64::from(size))
 }
 
 fn validate_placed_footprint(
@@ -904,13 +997,6 @@ fn validate_placed_footprint(
     if format.Width == 0 || format.Height == 0 || format.Depth == 0 || format.RowPitch == 0 {
         return Err(HostError::ValidationFailed(
             "placed footprint dimensions and row pitch must be nonzero",
-        ));
-    }
-    if desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER
-        && (format.Height != 1 || format.Depth != 1)
-    {
-        return Err(HostError::ValidationFailed(
-            "buffer footprints must have height and depth one",
         ));
     }
     let size = u64::from(format.RowPitch)
@@ -1196,6 +1282,23 @@ mod tests {
     }
 
     #[test]
+    fn vertex_buffer_validation_checks_slots_alignment_bounds_and_zero_values() {
+        assert!(validate_vertex_buffer_slots(0, 0).is_ok());
+        assert!(validate_vertex_buffer_slots(31, 1).is_ok());
+        assert!(validate_vertex_buffer_slots(31, 2).is_err());
+        assert!(validate_vertex_buffer_slots(32, 0).is_err());
+        assert!(validate_vertex_buffer_slots(u32::MAX, 0).is_err());
+
+        assert!(validate_vertex_buffer_view(256, 0, 60, 20).is_ok());
+        assert!(validate_vertex_buffer_view(256, 4, 60, 20).is_ok());
+        assert!(validate_vertex_buffer_view(256, 0, 0, 20).is_err());
+        assert!(validate_vertex_buffer_view(256, 0, 60, 0).is_err());
+        assert!(validate_vertex_buffer_view(256, 2, 60, 20).is_err());
+        assert!(validate_vertex_buffer_view(256, 252, 8, 20).is_err());
+        assert!(validate_vertex_buffer_view(u64::MAX, u64::MAX - 3, 8, 20).is_err());
+    }
+
+    #[test]
     fn transition_validation_checks_subresource_bounds() {
         assert!(validate_transition_subresource(4, 0).is_ok());
         assert!(validate_transition_subresource(4, 3).is_ok());
@@ -1222,13 +1325,44 @@ mod tests {
         assert!(validate_placed_footprint(&desc, invalid).is_err());
 
         let mut invalid = footprint;
-        invalid.Footprint.Height = 2;
+        invalid.Footprint.Depth = 2;
         assert!(validate_placed_footprint(&desc, invalid).is_err());
 
         let mut invalid = footprint;
         invalid.Footprint.RowPitch = u32::MAX;
         invalid.Footprint.Height = u32::MAX;
         invalid.Footprint.Depth = u32::MAX;
+        assert!(validate_placed_footprint(&desc, invalid).is_err());
+    }
+
+    #[test]
+    fn placed_buffer_footprint_can_describe_a_texture_copy() {
+        let desc = buffer_desc(256 * 128 * 4);
+        let footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+            Offset: 0,
+            Footprint: windows::Win32::Graphics::Direct3D12::D3D12_SUBRESOURCE_FOOTPRINT {
+                Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                Width: 256,
+                Height: 128,
+                Depth: 1,
+                RowPitch: 256 * 4,
+            },
+        };
+        assert!(validate_placed_footprint(&desc, footprint).is_ok());
+        assert!(
+            validate_texture_copy(
+                desc,
+                HostTextureCopyKind::Placed(footprint),
+                [0, 0, 0],
+                texture_desc(),
+                HostTextureCopyKind::Subresource(0),
+                None,
+            )
+            .is_ok()
+        );
+
+        let mut invalid = footprint;
+        invalid.Footprint.Height = 129;
         assert!(validate_placed_footprint(&desc, invalid).is_err());
     }
 
