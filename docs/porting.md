@@ -112,6 +112,17 @@ now supplies a 2D description instead of passing null for both arguments. A
 CPU regression test pins those descriptions, and the hardware smoke verifies
 the corrected calls.
 
+## Host GPU memory target
+
+Discrete GPUs with 6–8 GB of VRAM are the primary target. The host now logs
+the initial DXGI process budget and usage for local and non-local memory.
+Resource and streaming code can query fresh values through
+`HostDevice::video_memory_budget` because Windows changes the budget at
+runtime. This follows the budget queries in VIctory-7900XTX's
+`victory-gpu/src/host.rs`. Budget enforcement and title memory measurements
+remain pending. Acceptance should measure both segments during steady
+rendering and streaming peaks on 6 GB and 8 GB cards.
+
 ## Imported implementation provenance
 
 The PE32+ image, layout and COFF import-library readers in `x2x-pe`

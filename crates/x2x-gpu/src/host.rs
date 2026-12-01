@@ -12,6 +12,11 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_HEAP_FLAGS, D3D12_HEAP_PROPERTIES, D3D12_RESOURCE_DESC, D3D12_RESOURCE_STATES,
     D3D12CreateDevice, ID3D12Device,
 };
+use windows::Win32::Graphics::Dxgi::{
+    DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL,
+    DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter1, IDXGIAdapter3,
+};
+use windows::core::Interface;
 
 use crate::dxgi::{self, AdapterInfo, AdapterSelection, HostOptions, select_adapter};
 use crate::host_descriptor::HostDescriptorHeap;
@@ -64,10 +69,33 @@ pub enum HostError {
 /// Result type for the Windows host backend.
 pub type HostResult<T> = std::result::Result<T, HostError>;
 
+/// DXGI's current process budget and usage for a memory segment, in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VideoMemorySegment {
+    pub budget_bytes: u64,
+    pub usage_bytes: u64,
+}
+
+impl VideoMemorySegment {
+    /// Bytes available within the current budget, or zero when over budget.
+    #[must_use]
+    pub fn headroom_bytes(self) -> u64 {
+        self.budget_bytes.saturating_sub(self.usage_bytes)
+    }
+}
+
+/// A point-in-time DXGI memory budget sample for one D3D12 node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VideoMemoryBudget {
+    pub local: VideoMemorySegment,
+    pub non_local: VideoMemorySegment,
+}
+
 /// A live host D3D12 device and the metadata of its selected adapter.
 pub struct HostDevice {
     device: ID3D12Device,
     adapter: AdapterInfo,
+    dxgi_adapter: IDXGIAdapter1,
 }
 
 impl HostDevice {
@@ -105,16 +133,56 @@ impl HostDevice {
             D3D12CreateDevice(&selected.object, D3D_FEATURE_LEVEL_12_0, &mut device)?;
         }
         let device = device.ok_or_else(windows::core::Error::empty)?;
-        Ok(Self {
+        let host = Self {
             device,
             adapter: selected.info,
-        })
+            dxgi_adapter: selected.object,
+        };
+        match host.video_memory_budget(0) {
+            Ok(budget) => tracing::info!(
+                local_budget_bytes = budget.local.budget_bytes,
+                local_usage_bytes = budget.local.usage_bytes,
+                non_local_budget_bytes = budget.non_local.budget_bytes,
+                non_local_usage_bytes = budget.non_local.usage_bytes,
+                "initial host video memory budget"
+            ),
+            Err(error) => tracing::debug!(%error, "host video memory budget unavailable"),
+        }
+        Ok(host)
     }
 
     /// Returns metadata for the adapter on which this device was created.
     #[must_use]
     pub fn adapter(&self) -> &AdapterInfo {
         &self.adapter
+    }
+
+    /// Queries the selected adapter for the process's current local and
+    /// non-local budgets and usage. Use node zero for a single-node device.
+    /// Call again when making a new allocation decision because budgets change.
+    pub fn video_memory_budget(&self, node: u32) -> HostResult<VideoMemoryBudget> {
+        let adapter = self.dxgi_adapter.cast::<IDXGIAdapter3>()?;
+        let mut local = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+        let mut non_local = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+        // SAFETY: Both output pointers refer to valid writable DXGI structures.
+        unsafe {
+            adapter.QueryVideoMemoryInfo(node, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut local)?;
+            adapter.QueryVideoMemoryInfo(
+                node,
+                DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL,
+                &mut non_local,
+            )?;
+        }
+        Ok(VideoMemoryBudget {
+            local: VideoMemorySegment {
+                budget_bytes: local.Budget,
+                usage_bytes: local.CurrentUsage,
+            },
+            non_local: VideoMemorySegment {
+                budget_bytes: non_local.Budget,
+                usage_bytes: non_local.CurrentUsage,
+            },
+        })
     }
 
     /// Returns the underlying `ID3D12Device` for direct, explicitly unsafe COM
@@ -235,6 +303,18 @@ impl HostDevice {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn video_memory_headroom_uses_current_budget_and_saturates() {
+        let gib = 1_u64 << 30;
+        for (budget, usage, expected) in [(6, 5, 1), (8, 6, 2), (6, 6, 0), (6, 7, 0)] {
+            let segment = super::VideoMemorySegment {
+                budget_bytes: budget * gib,
+                usage_bytes: usage * gib,
+            };
+            assert_eq!(segment.headroom_bytes(), expected * gib);
+        }
+    }
+
     use super::*;
     use crate::list::{HostResourceBarrier, HostTextureCopyLocation, HostVertexBufferView};
     use crate::pipeline::{
@@ -593,6 +673,7 @@ mod tests {
             })
         )?;
         assert!(device.adapter().software);
+        let _budget = device.video_memory_budget(0)?;
         eprintln!("GPU smoke: adapter {}", device.adapter().name);
 
         const BUFFER_SIZE: usize = 256;

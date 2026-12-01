@@ -34,7 +34,7 @@ pub struct AdapterInfo {
 }
 
 impl AdapterInfo {
-    /// Logs the selected adapter and its memory budget.
+    /// Logs the selected adapter and its memory capacity.
     #[cfg(windows)]
     pub(crate) fn log_selected(&self) {
         tracing::info!(
