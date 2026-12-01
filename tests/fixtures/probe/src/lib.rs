@@ -36,8 +36,12 @@ mod windows_probe {
         fn X2XProbeTitleValue() -> u32;
     }
 
-    // The build script supplies the target's delay-import library or linker
-    // directive for this declaration.
+    // MSVC needs both an import library and /DELAYLOAD. Rust generates the
+    // library here. On GNU the build script generates a delay-import archive.
+    #[cfg_attr(
+        target_env = "msvc",
+        link(name = "x2x_probe_delayed", kind = "raw-dylib")
+    )]
     unsafe extern "system" {
         fn X2XProbeDelayed() -> u32;
     }
