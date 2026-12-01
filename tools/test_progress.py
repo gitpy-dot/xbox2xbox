@@ -8,6 +8,15 @@ import progress
 import progress_history
 
 
+class ProgressSourceTests(unittest.TestCase):
+    def test_source_url_uses_the_measured_branch(self):
+        with patch.dict(progress.os.environ, {"X2X_PROGRESS_REF": "agent/complete-project"}):
+            self.assertEqual(
+                progress.source_url(),
+                "https://github.com/torvaldsdev/xbox2xbox/blob/agent/complete-project",
+            )
+
+
 class WeeklyProgressTests(unittest.TestCase):
     def test_change_expires_after_seven_utc_days_without_a_commit(self):
         points = [{"date": "2026-11-25", "exports": {"done": 0}},

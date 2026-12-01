@@ -1348,8 +1348,9 @@ commit при старте (Task Manager → Performance → Memory → Committe
 `history.html`. Скелет без крейтов меряется честно (exports 0/149, opcodes
 0/тотал, D3D12.X 0/700). Workflow: `progress-report.yml` (PR-дельта base→head через
 `--compare`), `progress-comment.yml` (комментарий в PR), `pages.yml`
-(публикация из main при изменениях измеряемых исходников и генераторов,
-а также ежедневно и вручную). Бейджи и карта в
+(публикация `main` в корень сайта и каждой ветки в `branches/<branch>` при
+изменениях измеряемых исходников и генераторов, а также ежедневно и вручную).
+Бейджи и карта в
 README ведут на `torvaldsdev.github.io/xbox2xbox`. Меняешь правила счёта —
 обнови этот раздел и README; `rdna_isa.txt` не правь вручную.
 
