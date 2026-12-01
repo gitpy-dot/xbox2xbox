@@ -822,8 +822,8 @@ pub mod Win32 {
         pub mod Input {
             pub mod KeyboardAndMouse {
                 use crate::windows_sys::Win32::Foundation::HWND;
+                #[link(name = "user32")]
                 unsafe extern "system" {
-                    #[link_name = "SetFocus"]
                     pub fn SetFocus(window: HWND) -> HWND;
                 }
             }
