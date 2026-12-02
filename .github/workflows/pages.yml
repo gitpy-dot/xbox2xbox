@@ -18,6 +18,9 @@ on:
       - tools/d3d12x_surface.txt
       - tools/rdna_isa.txt
   workflow_dispatch:
+  workflow_run:
+    workflows: [Progress report]
+    types: [completed]
   schedule:
     - cron: '37 4 * * *'
 
@@ -40,6 +43,8 @@ jobs:
         with:
           ref: ${{ github.event_name == 'push' && github.sha || 'main' }}
           fetch-depth: 0
+      - name: Test progress measurement
+        run: python3 -m unittest discover -s tools
       - name: Measure all branch progress
         run: |
           set -euo pipefail
