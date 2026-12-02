@@ -56,8 +56,13 @@ checks are unchanged. No title was launched.
 The full VIctory-7900XTX SM 6.6 DXIL emitter is ported: vertex, pixel, compute
 and mesh programs, user data, sampler and root bindings, heap descriptors,
 wave64-on-wave32 handling, the BVH ray test and the `dxil.dll` validator
-bridge. Host-backed world rendering and real-title acceptance remain
-incomplete. No
+bridge. Beyond VIctory, a legacy ES+GS pair is paired into one SSA graph over
+the indirect `s_setpc_b64` handover with scalar state carried across it, and
+the pair's mesh reader — 21 triangles per 64-lane group, direct or split
+across records — is emitted as SM 6.6 DXIL and validated by `dxil.dll`. The
+pair's compute producer and D3D12 dispatch/mesh-PSO wiring are still pending
+([roadmap](docs/roadmap.md)). Host-backed world rendering and real-title
+acceptance remain incomplete. No
 title is claimed playable. Tests use synthetic images and the project's own
 probe. The architecture, contracts and roadmap are specified in
 [AGENTS.md](AGENTS.md).
@@ -73,7 +78,7 @@ See [Progress](#progress-tracking) for what they count.
 | `x2x-loader` | map, bind and start the title image; TLS redirect; crash reporter |
 | `x2x-hle` | console system APIs (`src/modules/`, one file per DLL), host pass-through policy |
 | `x2x-gpu` | raw console COM device identity/base methods with typed missing slots; CPU-checked contracts; explicit Windows host device/queue/fence/list and renderer-port second view; console heap/resource ownership and allocation queries without host GPU resources; console command lists record accepted calls into a CPU log (slot, name, scalar arguments) that reset clears; CPU-only console descriptor heaps with RTV/DSV/CBV/SRV/UAV/placed/sampler view records and simple/ranged descriptor copies into title memory, copyable upload footprints for buffers and textures, root-signature, query-heap, command-signature and pipeline-state objects; console DXGI device/adapter/factory/output COM objects answering identity and enumeration queries, reporting the title memory split and one display mode (`X2X_DISPLAY_MODE` overrides its size); CPU frame pacing on `Instant` with per-kind ticks, absolute scheduling and an optional environment override (event offsets are ignored, no statistics are kept, and the reference's single-display drift is not fixed); remaining console methods and world rendering are incomplete |
-| `x2x-shader` | console shader containers, GFX10 decode, SSA/structure/resource analysis and deterministic SM 6.6 DXIL for vertex, pixel, compute and mesh programs |
+| `x2x-shader` | console shader containers, GFX10 decode, SSA/structure/resource analysis and deterministic SM 6.6 DXIL for vertex, pixel, compute and mesh programs, plus the legacy ES+GS pair and its mesh reader |
 | `x2x-formats` | texture tiling, BCPack BC1–BC7, XMA2, mono/multichannel Opus, zlib |
 | `x2x-pipeline` | converter trait, content-addressed cache |
 | `x2x-title` | the only place title-specific knowledge lives |
