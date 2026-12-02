@@ -132,16 +132,71 @@ impl Inst {
 /// count. Fails on instructions the IR cannot express yet
 /// ([`ShaderError::Unsupported`]).
 pub fn build(code: &[u8], wave64: bool, vgprs: u16) -> Result<Program, ShaderError> {
-    let mut list = gfx10::decode(code)?;
+    let list = gfx10::decode(code)?;
+    let flows = control_flow(&list, code.len())?;
+    build_decoded(list, flows, wave64, vgprs, None)
+}
+
+/// Builds one SSA graph with the legacy ES handover targeting the GS entry.
+/// Decode the two ranges independently so a branch or fallthrough cannot
+/// accidentally end up in the other program. Far jumps within either range
+/// keep their original interpretation.
+pub(crate) fn build_geometry(es: &[u8], gs: &[u8], vgprs: u16) -> Result<Program, ShaderError> {
+    let mut list = gfx10::decode(es)?;
+    let mut flows = control_flow(&list, es.len())?;
+    let mut handovers = list.iter().zip(&mut flows).filter_map(|(inst, flow)| {
+        (*flow == Flow::Stop && inst.name() == Some("s_setpc_b64")).then_some((inst.offset, flow))
+    });
+    let Some((handover_offset, handover)) = handovers.next() else {
+        return Err(ShaderError::Unsupported {
+            offset: 0,
+            what: "an ES program without a GS handover",
+        });
+    };
+    if let Some((offset, _)) = handovers.next() {
+        return Err(ShaderError::Unsupported {
+            offset,
+            what: "an ES program with multiple indirect jumps",
+        });
+    }
+    let gs_start = es.len();
+    *handover = Flow::Jump(gs_start);
+    let gs_list = gfx10::decode(gs)?;
+    let gs_flow = control_flow(&gs_list, gs.len())?;
+    list.extend(gs_list.into_iter().map(|mut inst| {
+        inst.offset += gs_start;
+        inst
+    }));
+    flows.extend(gs_flow.into_iter().map(|flow| match flow {
+        Flow::Jump(to) => Flow::Jump(gs_start + to),
+        Flow::Branch(to) => Flow::Branch(gs_start + to),
+        other => other,
+    }));
+    build_decoded(list, flows, true, vgprs, Some(handover_offset))
+}
+
+fn control_flow(list: &[Instruction], code_len: usize) -> Result<Vec<Flow>, ShaderError> {
+    list.iter()
+        .map(|inst| {
+            gfx10::control(inst, code_len, |at| {
+                list[..list.partition_point(|i| i.offset < at)].last()
+            })
+        })
+        .collect()
+}
+
+fn build_decoded(
+    mut list: Vec<Instruction>,
+    flows: Vec<Flow>,
+    wave64: bool,
+    vgprs: u16,
+    handover: Option<usize>,
+) -> Result<Program, ShaderError> {
     let lanes = 1 + u8::from(wave64);
     let isa = |offset, reason| ShaderError::Isa { offset, reason };
 
-    let mut flows = Vec::with_capacity(list.len());
     let mut leaders = vec![0];
-    for (i, inst) in list.iter().enumerate() {
-        let flow = gfx10::control(inst, code.len(), |at| {
-            list[..list.partition_point(|i| i.offset < at)].last()
-        })?;
+    for (i, &flow) in flows.iter().enumerate() {
         if let Flow::Jump(t) | Flow::Branch(t) = flow {
             leaders.push(t);
         }
@@ -150,7 +205,6 @@ pub fn build(code: &[u8], wave64: bool, vgprs: u16) -> Result<Program, ShaderErr
         {
             leaders.push(next.offset);
         }
-        flows.push(flow);
     }
     leaders.sort_unstable();
     leaders.dedup();
@@ -215,6 +269,9 @@ pub fn build(code: &[u8], wave64: bool, vgprs: u16) -> Result<Program, ShaderErr
                 Flow::Stop if name == "s_setpc_b64" => Exit::Indirect,
                 Flow::Stop => Exit::End,
             };
+        }
+        if handover == Some(machine.offset) {
+            continue;
         }
         if let Some((mut reads, writes)) = effects(&machine, &fields, name, lanes, vgprs)? {
             // Lanes disabled in EXEC keep the old value.

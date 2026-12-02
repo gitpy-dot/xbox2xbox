@@ -815,7 +815,7 @@ fn bytes(data: &[u8], offset: u64, len: u64) -> Option<&[u8]> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const VS_CODE: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
@@ -914,6 +914,10 @@ mod tests {
             out.extend_from_slice(blob);
         }
         out
+    }
+
+    pub(crate) fn native_part(stages: &[(HwStage, &[u8])]) -> Vec<u8> {
+        part(&[(KIND_NATIVE_RAW, &fssm(stages))])
     }
 
     #[test]

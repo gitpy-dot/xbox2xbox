@@ -206,6 +206,44 @@ The DXBC container parser and DXIL/Xbox-wrapper parser in `x2x-shader`
 that licence through this GPL-3.0-or-later repository. The port contains no
 title bytes or derived data; its tests construct synthetic containers only.
 
+The full SM 6.6 DXIL emitter in `x2x-shader` (`src/io.rs`, `src/spill.rs`,
+`src/bvh.rs`, all of `src/emit/` including `bitcode/census.rs` and
+`bitcode/opt.rs`, and the emitter test suites) is a port of the same tree's
+`crates/victory-shader`, at revision
+`014d52dedf837d1ac660a0bd256c4704be9eeb40`, read on 2026-12-02. It covers
+vertex, pixel, compute and mesh programs, user data, samplers, root and heap
+descriptor bindings, wave64-on-wave32 handling, the BVH ray test and the
+`dxil.dll` validator bridge. It is GPL-3.0-or-later code from the VIctory
+project and retains that licence through this GPL-3.0-or-later repository.
+Adaptations: `VICTORY_*` environment names became `X2X_*`, the translator
+fingerprint/switch list moved into a ported `build.rs`, `windows-sys` was
+added for `dxil.dll` loading, the DXBC part-offset alignment check was
+relaxed to accept the reference's own unpadded containers, and clippy fixes
+changed no behaviour. `TRANSLATOR_VERSION` is 5. The port contains no title
+bytes or derived data; its tests are synthetic or skip without GPU/validator.
+
+## Legacy geometry shader front end and mesh reader
+
+The ES+GS handover, triangle-strip stage metadata, and mesh record ABI in
+`x2x-shader` follow XCL `amd-dev` at
+`41aa60ce842060a597b7e8724896f7bf6a031af5` (GPL-3.0). The sources were
+`crates/xcl/src/gpu/dxil/cfg.rs`, `gpu/recomp/mod.rs` (`geometry_program`,
+`GsInterface`, `MsInterface`) and `gpu/recomp/emit.rs` (`mesh_passthrough`).
+See ivall's `74cd9db58ede1a3a4858f0042e6945539803ad5d` for the geometry
+pipeline and bmjask's `b07fbab305851670339b15993a1fb97891941d28` for the
+direct DXIL geometry mode.
+
+The implementation reuses the xbox2xbox decoder, SSA builder, signature
+writer and DXIL bitcode writer. A pair has one explicit ES-to-GS control-flow
+edge, with independently decoded ES and GS ranges. The mesh reader uses a
+raw SRV in the existing root view space. It uses the same four-dword header,
+float4 slots and packed primitive words as the XCL record. Record capacity
+comes from the full 21-invocation bound up to the 9-bit vertex index limit,
+so batches above 256 vertices can be split at the mesh read without dropping
+geometry at record creation. Only triangles to stream-0 triangle strip and
+32-bit vertex outputs are covered by this increment. The compute producer
+and D3D12 dispatch and PSO wiring are pending. All fixtures are synthetic.
+
 ## Shader range pass
 
 The current VIctory-7900XTX pipeline widens M0-relative VGPR ranges in its IR
