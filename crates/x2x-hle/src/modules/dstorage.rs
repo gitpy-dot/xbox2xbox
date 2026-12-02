@@ -1,9 +1,4 @@
-//! DirectStorage's factory object.
-//!
-//! The reference's full streaming queues are deliberately not claimed by this
-//! CPU-only increment. The factory has the observed 16-slot vtable, real COM
-//! `QueryInterface`, reference and lifetime semantics, and honest
-//! `E_NOTIMPL` answers for streaming methods that have not been ported.
+//! DirectStorage's factory and read-only files on mounted title drives.
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
@@ -13,6 +8,13 @@ use std::sync::atomic::Ordering;
 use super::xasync::E_NOTIMPL;
 use super::xgameruntime::{Guid, HRESULT, Methods, Object, S_OK, add_ref, put};
 use crate::{HleModule, hle_export};
+
+#[cfg(windows)]
+mod file;
+#[cfg(windows)]
+mod queue;
+#[cfg(windows)]
+pub use file::StorageFile;
 
 const FACTORY: Guid = Guid::new(
     0x6295_9d11,
@@ -55,19 +57,32 @@ extern "system" fn set_staging_buffer_size(_: This, size: u32) -> HRESULT {
     S_OK
 }
 
+#[cfg(windows)]
+const OPEN_FILE: *const () = file::open as *const ();
+#[cfg(not(windows))]
+const OPEN_FILE: *const () = unsupported as *const ();
+#[cfg(windows)]
+const CREATE_STATUS: *const () = queue::create_status as *const ();
+#[cfg(not(windows))]
+const CREATE_STATUS: *const () = unsupported as *const ();
+#[cfg(windows)]
+const CREATE_QUEUE: *const () = queue::create_queue as *const ();
+#[cfg(not(windows))]
+const CREATE_QUEUE: *const () = unsupported as *const ();
+
 /// The factory interface observed in the reference's title call sites.
 static FACTORY_VTABLE: Methods<16> = Methods([
     query_interface as *const (),
     add_ref as *const (),
     add_ref as *const (),
     unsupported as *const (),
-    unsupported as *const (),
-    unsupported as *const (),
+    OPEN_FILE,
+    CREATE_STATUS,
     unsupported as *const (),
     unsupported as *const (),
     set_staging_buffer_size as *const (),
     unsupported as *const (),
-    unsupported as *const (),
+    CREATE_QUEUE,
     unsupported as *const (),
     unsupported as *const (),
     unsupported as *const (),
@@ -149,7 +164,7 @@ mod tests {
     }
 
     #[test]
-    fn factory_refuses_bad_interfaces_and_unported_streaming() {
+    fn factory_refuses_bad_interfaces_and_invalid_queue_creation() {
         let mut out = std::ptr::dangling_mut::<c_void>();
         assert_eq!(
             DStorageGetFactory(&Guid::new(0xAAAA_AAAA, 0xAAAA, 0xAAAA, [0xAA; 8]), &mut out),
@@ -176,7 +191,7 @@ mod tests {
                 std::ptr::null(),
                 std::ptr::null_mut()
             ),
-            E_NOTIMPL
+            if cfg!(windows) { E_POINTER } else { E_NOTIMPL }
         );
         assert_eq!(module().exports.len(), 1);
     }

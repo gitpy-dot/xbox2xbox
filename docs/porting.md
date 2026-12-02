@@ -56,6 +56,26 @@ default persistent virtual pad and separate-slot mode are both available.
 Device callback tokens are published before the polling thread can deliver
 events.
 
+## DirectStorage file reads and asynchronous queues
+
+The factory's OpenFile slot and the file object's eight-slot layout follow
+`crates/victory-hle/src/modules/dstorage.rs` in VIctory-7900XTX at
+`014d52dedf837d1ac660a0bd256c4704be9eeb40` (Marvisak and contributors,
+GPL-3.0-or-later). This increment opens read-only files in the mounted title
+namespace and reads byte ranges at explicit offsets. The queue and status
+array vtables follow the same source. A worker per queue runs submitted file
+and memory requests in FIFO order. Each status reports the first error in
+its group. Requests can copy bytes, inflate zlib, decode BCPack, or run the
+two decoders in that order. The synthetic queue test covers a mounted file,
+a compressed memory request, short reads and closing before submission.
+
+The reference additionally falls back to host paths and uses a shared,
+priority-weighted worker pool with a staging budget, parallel I/O modes and
+physical-page destinations. Those paths remain open. Copy-fence visibility
+has a CPU contract in `x2x-gpu::budget_gate`. The console command lists
+still need host submission and streamed texture uploads before that rule
+can be verified on the title path.
+
 ## Host D3D12 smoke — 2026-11-30
 
 The opt-in host D3D12 smoke tests passed on Microsoft Basic Render Driver (WARP)

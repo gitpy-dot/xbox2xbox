@@ -111,8 +111,8 @@ SUBSYSTEMS = (
     ("Files and streaming", (
         ("Round-trip zlib, gzip and raw DEFLATE", "x2x-formats/src/zlib.rs", "round_trips_every_wrapper_and_level"),
         ("Decode a synthetic BCPack BC7 mode 6 block", "x2x-formats/src/bcpack.rs", "bc7_mode6_block"),
-        ("Read a requested byte range from a mounted archive",),
-        ("Complete an asynchronous DirectStorage request with the requested bytes",),
+        ("Read a requested byte range from a mounted archive", "x2x-hle/src/modules/dstorage/file.rs", "reads_requested_ranges_from_a_mounted_archive"),
+        ("Complete an asynchronous DirectStorage request with the requested bytes", "x2x-hle/src/modules/dstorage/queue.rs", "asynchronous_requests_complete_with_the_requested_bytes"),
         ("Publish a streamed texture only after its GPU upload completes",),
     ), ("Verify that a canceled storage request leaves its destination intact",)),
     ("Profile and saves", (
