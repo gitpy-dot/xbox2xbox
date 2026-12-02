@@ -81,7 +81,7 @@ See [Progress](#progress-tracking) for what they count.
 
 ## Progress tracking
 
-The map above starts with six subsystem bars. Each counts checklist items with
+The map above starts with seven subsystem bars. Each counts checklist items with
 a linked test in the branch. The checklist lists acceptance criteria and goals
 beyond parity. CI reports test results.
 

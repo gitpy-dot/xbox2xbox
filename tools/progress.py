@@ -111,6 +111,16 @@ SUBSYSTEMS = (
         ("Run the entry point on the requested stack with the assigned TLS slot", "x2x-loader/tests/probe.rs", "exe_entry_runs_on_the_requested_stack_and_uses_its_assigned_tls_slot"),
         ("Report the faulting module and RVA and unwind the thread", "x2x-loader/tests/probe.rs", "crash_report_names_the_faulting_module_rva_and_unwinds_the_thread"),
     ), ()),
+    ("Shaders", (
+        ("Decode RDNA 2 instructions and follow their control flow", "x2x-shader/src/gfx10/mod.rs", "follows_branches_and_skips_data"),
+        ("Translate vertex and pixel programs into DXIL that draws like PC", "x2x-shader/src/emit/diff_tests.rs", "translated_shaders_draw_as_pc_ones"),
+        ("Translate compute programs into DXIL that matches PC results", "x2x-shader/src/emit/diff_tests.rs", "translated_compute_matches_pc"),
+        ("Translate mesh programs into DXIL that draws like PC", "x2x-shader/src/emit/diff_tests.rs", "translated_mesh_shaders_draw_as_pc_ones"),
+        ("Keep the console's float semantics in emitted DXIL", "x2x-shader/src/emit/diff_tests.rs", "float_semantics_are_the_consoles"),
+        ("Pair a legacy ES+GS handover into one SSA graph", "x2x-shader/src/emit/geometry.rs", "carries_scalar_state_across_the_es_handover"),
+        ("Emit the geometry pair's mesh reader as SM 6.6 DXIL", "x2x-shader/src/emit/geometry.rs", "emits_mesh_reader_with_direct_and_compact_outputs"),
+    ), ("Run a legacy ES+GS pair as a compute producer with LDS strip assembly",
+        "Pass NGG mesh programs through on a wave32 host")),
     ("Renderer", (
         ("Replay a synthetic command frame byte for byte", "x2x-title/tests/replay.rs", "synthetic_frame_replays_byte_for_byte"),
         ("Translate the GFX10 shaders exercised by the reference run to DXIL",),
