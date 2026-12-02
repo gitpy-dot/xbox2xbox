@@ -20,6 +20,11 @@ audio ApuFree
 audio ApuIsVirtualAddressValid
 audio ApuMapApuAddress
 audio ApuMapVirtualAddress
+d3d12x D3D12ConfigureVirtualMemoryX
+d3d12x D3D12CreateRootSignatureDeserializer
+d3d12x D3D12SerializeRootSignature
+d3d12x D3D12SerializeVersionedRootSignature
+d3d12x D3D12XboxCreateDevice
 dsp XDspActivate
 dsp XDspConnectWithMaximumStreamLimit
 dsp XDspDeactivate

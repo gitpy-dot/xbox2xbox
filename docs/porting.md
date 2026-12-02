@@ -88,6 +88,15 @@ frame through the host XAudio2.9 export resolved by the title import path.
 Windows consumed all 512 samples on the default output device. The title
 mixer and intro synchronization still require a title run.
 
+## D3D12.X root signature exports
+
+The three root-signature exports follow VIctory-7900XTX's
+`crates/victory-gpu/src/root.rs` at `014d52dedf837d1ac660a0bd256c4704be9eeb40`
+(Marvisak and contributors, GPL-3.0-or-later). They call System32 D3D12
+with the console-only high flag bits removed from a copy of the input.
+Windows tests cover serialization, deserialization, and descriptor flags
+without creating a D3D12 device.
+
 ## Host D3D12 smoke — 2026-11-30
 
 The opt-in host D3D12 smoke tests passed on Microsoft Basic Render Driver (WARP)
