@@ -680,11 +680,10 @@ def render(exports, shaders, gpu, subsystems, performance):
         grid, height = tile_grid(MODULE_TIERS[2], tiers[2], top + 10)
         body += grid
         top += height + 10
-    games, height = game_progress(PANEL_WIDTH, top + 6, PANEL_WIDTH + GAP)
-    body += games
-    top += height + 6
     body += treemap("GFX10 opcodes decoded", shaders, 0, top)
-    top += row
+    games, height = game_progress(PANEL_WIDTH, top, PANEL_WIDTH + GAP)
+    body += games
+    top += max(row, height)
     body += treemap("D3D12.X methods", gpu, 0, top)
     if not any(map_groups(gpu)):
         body.append(plain_text(4, top + HEADER + 24, "No D3D12.X vtables yet; the map appears when crates/x2x-gpu lands.", 13))
