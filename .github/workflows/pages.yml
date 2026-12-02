@@ -7,9 +7,13 @@ on:
       - crates/x2x-hle/**
       - crates/x2x-shader/**
       - crates/x2x-gpu/**
+      - crates/x2x-formats/**
+      - crates/x2x-loader/**
+      - crates/x2x-title/**
       - .github/workflows/pages.yml
       - tools/progress.py
       - tools/progress_history.py
+      - tools/performance_history.json
       - tools/hle_surface.txt
       - tools/d3d12x_surface.txt
       - tools/rdna_isa.txt

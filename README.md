@@ -74,8 +74,21 @@ See [Progress](#progress-tracking) for what they count.
 
 ## Progress tracking
 
-Progress is counted from the code, never from running games, so it says nothing
-about whether a title runs. Three metrics:
+The map above starts with six subsystem bars. Each counts checklist items with
+a linked test in the branch. The checklist lists acceptance criteria and goals
+beyond parity. CI reports test results.
+
+[Subsystem checklist](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/progress.html#subsystems)
+
+The map also tracks average FPS, peak VRAM and peak RAM over time. Record
+xbox2xbox runs in [`tools/performance_history.json`](tools/performance_history.json)
+using the same scene, capture window, hardware and settings throughout. Add
+each sample in date order with `date` (YYYY-MM-DD), the full `commit` SHA,
+`fps`, `vram_gib` and `ram_gib`, and describe the run conditions in `scenario`
+and `configuration`.
+[Performance history](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/progress.html#performance)
+
+The three coverage badges above measure the source tree:
 
 * **HLE exports** — the reference layer's declared console API surface
   ([`tools/hle_surface.txt`](tools/hle_surface.txt)) against

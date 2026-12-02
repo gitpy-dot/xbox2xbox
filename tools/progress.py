@@ -22,9 +22,11 @@ report.
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
+from datetime import date
 from fractions import Fraction
 from html import escape
 from pathlib import Path
@@ -76,6 +78,47 @@ PANEL_WIDTH, GAP, MAP_HEIGHT, HEADER = 495, 10, 280, 30
 MODULE_TIERS = ("Large modules", "Medium modules", "Small modules")
 GRID_COLUMNS, GRID_ROW = 12, 28
 DONE_COLOR, TODO_COLOR, BORDER, TEXT = "#2ea043", "#6e7681", "#0d1117", "#ffffff"
+
+# Each parity item covers the specific behavior named here. Evidence is a test
+# in the measured branch, which Pages can link to without running it.
+SUBSYSTEMS = (
+    ("Input", (
+        ("Read XInput buttons, sticks and triggers through GameInput",),
+        ("Report controller disconnection and restore readings after reconnect",),
+        ("Use the keyboard as a fallback gamepad",),
+        ("Drive the controller's standard vibration motors",),
+    ), ("Drive each trigger's vibration motor independently",)),
+    ("Audio", (
+        ("Decode a synthetic XMA2 frame into PCM", "x2x-formats/src/xma.rs", "noise_frames_decode_to_a_frame_of_samples"),
+        ("Decode synthetic multichannel Opus packets", "x2x-formats/src/opus.rs", "multichannel_packets_match_the_direct_decoder"),
+        ("Play decoded audio through the Windows output device",),
+        ("Keep intro audio synchronized with video",),
+    ), ("Play voice lines through the title's audio path", "Apply reverb to a voice and verify the output")),
+    ("Files and streaming", (
+        ("Round-trip zlib, gzip and raw DEFLATE", "x2x-formats/src/zlib.rs", "round_trips_every_wrapper_and_level"),
+        ("Decode a synthetic BCPack BC7 mode 6 block", "x2x-formats/src/bcpack.rs", "bc7_mode6_block"),
+        ("Read a requested byte range from a mounted archive",),
+        ("Complete an asynchronous DirectStorage request with the requested bytes",),
+        ("Publish a streamed texture only after its GPU upload completes",),
+    ), ("Verify that a canceled storage request leaves its destination intact",)),
+    ("Profile and saves", (
+        ("Expose one stable local profile while offline",),
+        ("Reopen saves from a new provider", "x2x-hle/src/modules/xgamesave.rs", "saves_persist_across_providers"),
+        ("Retain the old or the new save when interrupted at any commit step", "x2x-hle/src/modules/xgamesave.rs", "a_kill_at_any_step_leaves_old_or_new"),
+    ), ()),
+    ("Loader", (
+        ("Resolve imports and exercise lifecycle callbacks with a synthetic probe", "x2x-loader/tests/probe.rs", "resolver_precedence_stubs_and_lifecycle_are_exercised_by_the_probe"),
+        ("Run the entry point on the requested stack with the assigned TLS slot", "x2x-loader/tests/probe.rs", "exe_entry_runs_on_the_requested_stack_and_uses_its_assigned_tls_slot"),
+        ("Report the faulting module and RVA and unwind the thread", "x2x-loader/tests/probe.rs", "crash_report_names_the_faulting_module_rva_and_unwinds_the_thread"),
+    ), ()),
+    ("Renderer", (
+        ("Replay a synthetic command frame byte for byte", "x2x-title/tests/replay.rs", "synthetic_frame_replays_byte_for_byte"),
+        ("Translate the GFX10 shaders exercised by the reference run to DXIL",),
+        ("Read shader-written textures back into title memory",),
+        ("Record and replay a live D3D12 frame",),
+        ("Compare GPU BVH intersection results with the CPU reference",),
+    ), ("Warm pipelines without first-use stalls", "Capture a frame without triggering the title watchdog")),
+)
 
 
 def unique_json_keys(pairs):
@@ -588,11 +631,16 @@ def tile_grid(title, data, top):
     return parts, HEADER + -(-len(groups) // GRID_COLUMNS) * GRID_ROW
 
 
-def render(exports, shaders, gpu):
+def render(exports, shaders, gpu, subsystems, performance):
     width, row = 2 * PANEL_WIDTH + GAP, HEADER + MAP_HEIGHT
     tiers = module_tiers(exports)
-    body = [heading("HLE exports*", exports, 0, 0)]
-    top = HEADER
+    bars, top = subsystem_bars(subsystems, width)
+    body = [*bars]
+    chart, height = performance_chart(performance, width, top)
+    body.extend(chart)
+    top += height
+    body.append(heading("HLE exports*", exports, 0, top))
+    top += HEADER
     if not any(map_groups(exports)):
         body.append(plain_text(4, top + 24, "No HLE exports declared yet; the map appears when crates/x2x-hle lands.", 13))
         top += 44
@@ -647,7 +695,159 @@ def names_list(title, names):
             f"<p><code>{escape(', '.join(names))}</code></p></details>")
 
 
-def page(exports, shaders, gpu):
+def subsystem_tasks(root):
+    for label, parity, goals in SUBSYSTEMS:
+        tasks = []
+        for title, *test in parity:
+            evidence = None
+            if test:
+                path = Path("crates") / test[0]
+                source = root / path
+                if source.is_file():
+                    pattern = rf"^\s*#\[test\]\s+fn {re.escape(test[1])}\s*\("
+                    content = source.read_text(encoding="utf-8")
+                    match = re.search(pattern, content, re.M)
+                    if match:
+                        line = content.count("\n", 0, match.end()) + 1
+                        evidence = f"{SOURCE}/{path.as_posix()}#L{line}"
+            tasks.append((title, evidence))
+        yield label, tasks, goals
+
+
+def subsystem_bars(subsystems, width):
+    column_width, padding = width / 2, 16
+    height = 40 + 38 * ((len(subsystems) + 1) // 2)
+    bar_width = column_width - 2 * padding
+    body = [plain_text(padding, 24, "Subsystem parity checklist", 18)]
+    counts = []
+    for index, (label, tasks, _) in enumerate(subsystems):
+        x, y = padding + (index % 2) * column_width, 48 + (index // 2) * 38
+        done = sum(evidence is not None for _, evidence in tasks)
+        total = len(tasks)
+        counts.append(f"{label} {done}/{total}")
+        body.extend([plain_text(x, y, label, 15),
+                     plain_text(x + bar_width, y, f"{done}/{total}", 15, "end"),
+                     rect(x, y + 6, bar_width, 8, TODO_COLOR, 0)])
+        if done:
+            body.append(rect(x, y + 6, bar_width * done / total, 8, DONE_COLOR, 0))
+    return [f'<desc>{escape(", ".join(counts))}</desc>', *body], height
+
+
+def subsystem_details(subsystems):
+    sections = ['<section id="subsystems"><h2>Subsystem progress</h2>',
+                '<p>Each bar counts parity checklist items with a linked test in this branch. '
+                'Pages checks for the test in source. Test results are reported by CI.</p>']
+    for label, tasks, goals in subsystems:
+        done = sum(evidence is not None for _, evidence in tasks)
+        sections.append(f"<details><summary>{escape(label)} ({done}/{len(tasks)})</summary><ul>")
+        for title, evidence in tasks:
+            status = f'<a href="{escape(evidence)}">Test coverage</a>' if evidence else "Awaiting evidence"
+            sections.append(f"<li>{escape(title)} — {status}</li>")
+        sections.append("</ul>")
+        if goals:
+            sections.append("<p>Beyond parity</p><ul>")
+            sections.extend(f"<li>{escape(goal)}</li>" for goal in goals)
+            sections.append("</ul>")
+        sections.append("</details>")
+    return "\n".join([*sections, "</section>"])
+
+
+PERFORMANCE_METRICS = (
+    ("fps", "Average FPS", "#58a6ff"),
+    ("vram_gib", "Peak VRAM (GiB)", "#d2a8ff"),
+    ("ram_gib", "Peak RAM (GiB)", "#56d364"),
+)
+
+
+def load_performance(root):
+    path = root / "tools" / "performance_history.json"
+    if not path.is_file():
+        return {"samples": []}
+    history = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_json_keys)
+    if not isinstance(history, dict) or not isinstance(history.get("samples"), list):
+        raise ValueError(f"{path}: expected a samples list")
+    if history["samples"] and any(not isinstance(history.get(key), str) or not history[key].strip()
+                                  for key in ("scenario", "configuration")):
+        raise ValueError(f"{path}: samples require a scenario and configuration")
+    previous_day = ""
+    for sample in history["samples"]:
+        if not isinstance(sample, dict):
+            raise ValueError(f"{path}: expected a sample object")
+        day = sample.get("date", "")
+        commit = sample.get("commit", "")
+        values = [sample.get(key) for key, _, _ in PERFORMANCE_METRICS]
+        if not isinstance(day, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) or day <= previous_day:
+            raise ValueError(f"{path}: sample dates must be unique and ascending (YYYY-MM-DD)")
+        date.fromisoformat(day)
+        if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+            raise ValueError(f"{path}: expected a full commit SHA for {day}")
+        if any(type(value) not in (int, float) or not math.isfinite(value) or value <= 0 for value in values):
+            raise ValueError(f"{path}: expected positive FPS, VRAM and RAM values for {day}")
+        previous_day = day
+    return history
+
+
+def performance_chart(history, width, top):
+    samples = history["samples"]
+    body = [plain_text(16, top + 20, "Performance history", 18)]
+    if not samples:
+        for index, (_, label, _) in enumerate(PERFORMANCE_METRICS):
+            x = 16 + index * width / 3
+            body.extend([plain_text(x, top + 47, label, 15),
+                         plain_text(x, top + 67, "Awaiting xbox2xbox measurements", 13)])
+        return body, 84
+
+    days = [date.fromisoformat(sample["date"]).toordinal() for sample in samples]
+    body.append(plain_text(16, top + 35, history["scenario"], 12))
+    panel_width = width / 3
+    for index, (key, label, color) in enumerate(PERFORMANCE_METRICS):
+        left, right = 46 + index * panel_width, (index + 1) * panel_width - 24
+        upper, lower = top + 67, top + 155
+        peak = max(sample[key] for sample in samples)
+        body.append(plain_text(left - 30, top + 48, label, 15))
+        for y, tick in ((upper, f"{peak:g}"), (lower, "0")):
+            body.extend([rect(left, y, right - left, 1, TODO_COLOR, 0),
+                         plain_text(left - 4, y + 4, tick, 11, "end")])
+        points = []
+        for day, sample in zip(days, samples):
+            x = left + (right - left) * (day - days[0]) / (days[-1] - days[0]) if len(days) > 1 else (left + right) / 2
+            y = lower - (lower - upper) * sample[key] / peak
+            points.append((x, y))
+        coordinates = " ".join(f"{x:.2f},{y:.2f}" for x, y in points)
+        if len(points) > 1:
+            body.append(f'<polyline points="{coordinates}" fill="none" stroke="{color}" stroke-width="2"/>')
+        for (x, y), sample in zip(points, samples):
+            body.append(f'<circle cx="{x:.2f}" cy="{y:.2f}" r="4" fill="{color}">'
+                        f'<title>{sample["date"]} · {label} · {sample[key]:g}</title></circle>')
+        body.append(plain_text(points[0][0], lower + 20, samples[0]["date"], 11,
+                               "start" if len(points) > 1 else "middle"))
+        if len(points) > 1:
+            body.append(plain_text(right, lower + 20, samples[-1]["date"], 11, "end"))
+    return body, 192
+
+
+def performance_details(history):
+    parts = ['<section id="performance"><h2>Performance history</h2>',
+             '<p>Each point represents one xbox2xbox run of the same scene on the same hardware and settings. '
+             'FPS is presented frames divided by elapsed time. VRAM is peak process-local GPU memory usage. '
+             'RAM is peak private committed memory for the process. Memory peaks show the measured usage '
+             'for the run. Establishing minimum hardware requirements takes controlled runs under memory limits.</p>']
+    if history["samples"]:
+        parts.append(f'<p>{escape(history["scenario"])} · {escape(history["configuration"])}</p>')
+        parts.append('<table><tr><th>Date and commit</th><th>FPS</th><th>VRAM (GiB)</th><th>RAM (GiB)</th></tr>')
+        repository = escape(SOURCE.split("/blob/", 1)[0])
+        for sample in history["samples"]:
+            commit = sample["commit"]
+            values = "".join(f"<td>{sample[key]:g}</td>" for key, _, _ in PERFORMANCE_METRICS)
+            parts.append(f'<tr><td><a href="{repository}/commit/{commit}">{sample["date"]} '
+                         f'({commit[:7]})</a></td>{values}</tr>')
+        parts.append("</table>")
+    else:
+        parts.append("<p>Awaiting the first measured xbox2xbox run.</p>")
+    return "\n".join([*parts, "</section>"])
+
+
+def page(exports, shaders, gpu, subsystems, performance):
     missing = sorted(name for group in shaders["groups"] for name in group["todo_names"])
     ref = escape(os.environ.get("X2X_PROGRESS_REF", "main"))
     return "\n".join([
@@ -663,6 +863,8 @@ def page(exports, shaders, gpu):
         f'<p>Generated by <a href="{SOURCE}/tools/progress.py">tools/progress.py</a> for <code>{ref}</code> '
         'after relevant pushes, daily, and when the Pages workflow is run manually. '
         'Raw numbers: <a href="progress.json">progress.json</a>. <a href="history.html">Progress history</a> (one point per day).</p>',
+        subsystem_details(subsystems),
+        performance_details(performance),
         table("HLE exports", "Module", exports),
         '<p>The total is the reference layer\'s declared console API surface '
         f'(<a href="{SOURCE}/tools/hle_surface.txt">tools/hle_surface.txt</a>), so the map shows the whole planned '
@@ -689,7 +891,8 @@ def page(exports, shaders, gpu):
     ]) + "\n"
 
 
-SITE_REPORTS = ("progress.json", "badge-exports.svg", "badge-shaders.svg", "badge-gpu.svg", "progress.svg", "progress.html", "index.html")
+SITE_REPORTS = ("progress.json", "badge-exports.svg", "badge-shaders.svg", "badge-gpu.svg",
+                "progress.svg", "progress.html", "index.html")
 
 
 def require_distinct_reports(output):
@@ -712,15 +915,17 @@ def site_data(exports, shaders, gpu):
     return {"exports": exports, "shaders": shaders, "gpu": gpu}
 
 
-def write_site(output, exports, shaders, gpu):
+def write_site(output, exports, shaders, gpu, root):
+    performance = load_performance(root)
     output.mkdir(parents=True, exist_ok=True)
     require_distinct_reports(output)
     (output / "progress.json").write_text(json.dumps(site_data(exports, shaders, gpu), indent=2), encoding="utf-8")
     (output / "badge-exports.svg").write_text(badge("HLE exports*", exports), encoding="utf-8")
     (output / "badge-shaders.svg").write_text(badge("GFX10 decoded", shaders), encoding="utf-8")
     (output / "badge-gpu.svg").write_text(badge("D3D12.X methods", gpu), encoding="utf-8")
-    (output / "progress.svg").write_text(render(exports, shaders, gpu) + "\n", encoding="utf-8")
-    (output / "progress.html").write_text(page(exports, shaders, gpu), encoding="utf-8")
+    subsystems = list(subsystem_tasks(root))
+    (output / "progress.svg").write_text(render(exports, shaders, gpu, subsystems, performance) + "\n", encoding="utf-8")
+    (output / "progress.html").write_text(page(exports, shaders, gpu, subsystems, performance), encoding="utf-8")
     (output / "index.html").write_text(
         '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
         '<meta http-equiv="refresh" content="0; url=progress.html"><title>xbox2xbox</title></head>'
@@ -930,7 +1135,7 @@ def main(argv=None):
             parser.error(str(error))
         if args.output:
             try:
-                write_site(args.output, exports, shaders, gpu)
+                write_site(args.output, exports, shaders, gpu, args.root or ROOT)
             except ValueError as error:
                 parser.error(str(error))
             except OSError as error:
