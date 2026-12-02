@@ -3,8 +3,10 @@
 xbox2xbox is a Windows Xbox Series X|S compatibility layer. The goal is to run
 ordinary x86-64 title code natively inside our process and provide the platform
 underneath it. Platform foundations and synthetic CPU contracts are implemented;
-the project is not yet playable. No title is claimed playable, and no game or
-real GPU was used for verification.
+the project is not yet playable. Synthetic GPU smoke tests verify host D3D12
+operations. The target is a mid-range Windows PC with a discrete GPU with
+6–8 GB of VRAM and eventually 16 GB of RAM. See the [roadmap](roadmap.md)
+for staged validation at 8 and 6 GB VRAM and 32 and 16 GB RAM.
 
 ## Data boundary
 

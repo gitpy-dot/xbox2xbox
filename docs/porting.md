@@ -123,6 +123,11 @@ runtime. This follows the budget queries in VIctory-7900XTX's
 remain pending. Acceptance should measure both segments during steady
 rendering and streaming peaks on 6 GB and 8 GB cards.
 
+VIctory-xmem adds candidate designs for budget-aware upload deferral,
+packing small buffers into placed-resource heaps, and reclaiming texture
+blocks. The [roadmap](roadmap.md#как-использовать-victory-xmem) records the
+reviewed revision, source files and Windows acceptance criteria.
+
 ## Imported implementation provenance
 
 The PE32+ image, layout and COFF import-library readers in `x2x-pe`

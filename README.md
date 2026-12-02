@@ -2,6 +2,11 @@
 
 **A compatibility layer that runs Xbox Series X|S titles natively on Windows.**
 
+The project targets mid-range Windows PCs with discrete GPUs with **6–8 GB of
+VRAM**. The first gameplay performance target is **1080p at 30 FPS with ray
+tracing off**. System RAM targets are **32 GB first, then 16 GB**. See the
+[development roadmap](docs/roadmap.md) for milestones and acceptance tests.
+
 [![HLE exports](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/badge-exports.svg)](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/progress.html)
 [![GFX10 opcodes decoded](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/badge-shaders.svg)](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/progress.html)
 [![D3D12.X methods](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/badge-gpu.svg)](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/progress.html)
