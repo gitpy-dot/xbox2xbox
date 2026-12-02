@@ -66,7 +66,10 @@ and thread lifecycle. `x2x run --execute` initializes the HLE runtime and can
 start a caller-supplied image, but no game was launched during development.
 The HLE registry, host policy, offline user/package/save paths, formats,
 content-addressed pipeline cache and synthetic title/replay contracts have CPU
-tests. Opt-in host D3D12 smoke tests also passed on WARP and an AMD Radeon
+tests. The ACP decodes XMA into title PCM rings, and an opt-in XAudio2 smoke
+confirmed that the Windows default output consumes decoded synthetic PCM.
+Intro audio synchronization still needs a title run.
+Opt-in host D3D12 smoke tests also passed on WARP and an AMD Radeon
 RX 7600, covering device, heap, buffer and descriptor creation, plus empty
 command-list submission and fence synchronization. A WARP-only smoke clears a
 256-byte UAV buffer and verifies its readback. A real-GPU-only smoke draws a

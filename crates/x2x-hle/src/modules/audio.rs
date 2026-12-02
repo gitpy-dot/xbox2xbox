@@ -2,8 +2,8 @@
 //!
 //! The APU heap, SHAPE context allocation, and immediate ACP queue model are
 //! adapted from VIctory-7900XTX's GPL-3.0-or-later
-//! `victory-hle/src/modules/audio.rs`. XMA/SHAPE execution is not claimed by
-//! this increment; unsupported commands fail explicitly (see shortcuts.md).
+//! `victory-hle/src/modules/audio.rs`. XMA contexts decode into PCM rings.
+//! Other SHAPE execution remains limited (see shortcuts.md).
 #![allow(non_snake_case)]
 // Title code passes shared-memory pointers the real HAL would trust.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
@@ -16,6 +16,8 @@ use std::sync::{Mutex, MutexGuard};
 use super::xasync::{E_INVALIDARG, E_NOTIMPL};
 use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleModule, hle_export};
+
+mod xma;
 
 const E_FAIL: HRESULT = 0x8000_4005_u32 as i32;
 const E_OUTOFMEMORY: HRESULT = 0x8007_000E_u32 as i32;
@@ -132,6 +134,15 @@ fn heap_unmap(apu: u32) -> Option<*mut u8> {
         .then(|| (host + (apu - start) as usize) as *mut u8)
 }
 
+/// Resolves a complete APU range and keeps its allocation alive for the call.
+fn with_heap_range<T>(apu: u32, len: usize, access: impl FnOnce(*mut u8) -> T) -> Option<T> {
+    let heap = lock(&HEAP);
+    let (&start, &host) = heap.by_apu.range(..=apu).next_back()?;
+    let offset = (apu - start) as usize;
+    let end = offset.checked_add(len)?;
+    (end <= heap.blocks[&host].size).then(|| access((host as *mut u8).wrapping_add(offset)))
+}
+
 /// Sizes the heap once. As in the reference, the supplied cached/non-cached
 /// sizes are validated but per-allocation budgets are not enforced.
 pub extern "system" fn ApuCreateHeap(cached: u32, _non_cached: u32) -> HRESULT {
@@ -178,6 +189,13 @@ pub extern "system" fn ApuAlloc(
 
 /// Frees a block returned by `ApuAlloc`; null/unknown pointers are ignored.
 pub extern "system" fn ApuFree(ptr: *mut c_void) {
+    let contexts = lock(&CONTEXTS);
+    if contexts
+        .as_ref()
+        .is_some_and(|arrays| arrays.contains(&(ptr as usize)))
+    {
+        return;
+    }
     heap_free(ptr.cast());
 }
 
@@ -204,6 +222,8 @@ pub struct ShapeContexts {
 /// sizes seen cleared by the title are exact; the others use reference bounds.
 const CONTEXT_BYTES: [usize; 6] = [32, 256, 256, 16, 64, 256];
 static CONTEXTS: Mutex<Option<[usize; 6]>> = Mutex::new(None);
+#[cfg(test)]
+static CONTEXT_TESTS: Mutex<()> = Mutex::new(());
 
 /// Allocates all six context arrays once and fills the packed output.
 pub extern "system" fn AcpHalAllocateShapeContexts(contexts: *mut ShapeContexts) -> HRESULT {
@@ -237,6 +257,7 @@ pub extern "system" fn AcpHalAllocateShapeContexts(contexts: *mut ShapeContexts)
         std::ptr::addr_of_mut!((*contexts).arrays).write_unaligned(arrays);
         std::ptr::addr_of_mut!((*contexts).apu).write_unaligned(addresses);
     }
+    xma::set_contexts(arrays[4].cast(), counts[4] as usize);
     *allocated = Some(arrays.map(|p| p as usize));
     S_OK
 }
@@ -245,6 +266,7 @@ pub extern "system" fn AcpHalAllocateShapeContexts(contexts: *mut ShapeContexts)
 pub extern "system" fn AcpHalReleaseShapeContexts() -> HRESULT {
     match lock(&CONTEXTS).take() {
         Some(arrays) => {
+            xma::set_contexts(std::ptr::null_mut(), 0);
             arrays.iter().for_each(|&p| heap_free(p as *mut u8));
             S_OK
         }
@@ -354,7 +376,7 @@ fn word(data: *const c_void, at: usize) -> Option<u32> {
 }
 
 /// Handles message registration, flowgraph load, and command completion
-/// synchronously. Other SHAPE/XMA commands are not falsely acknowledged.
+/// synchronously. XMA commands control the background decoder.
 extern "system" fn submit(
     this: *mut Acp,
     command: u32,
@@ -376,6 +398,7 @@ extern "system" fn submit(
             let flowgraph = word(data, 1).unwrap_or(0);
             state.post(FLOWGRAPH_COMPLETED, &flowgraph.to_le_bytes());
         }
+        _ if xma::command(command, |at| word(data, at)) => {}
         _ => return E_NOTIMPL,
     }
     if id != 0 {
@@ -455,8 +478,6 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    static CONTEXT_TESTS: Mutex<()> = Mutex::new(());
 
     #[test]
     fn heap_maps_every_byte_and_frees_it() {

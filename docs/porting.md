@@ -76,6 +76,18 @@ has a CPU contract in `x2x-gpu::budget_gate`. The console command lists
 still need host submission and streamed texture uploads before that rule
 can be verified on the title path.
 
+## XMA contexts and Windows audio output
+
+The XMA context fields, ACP commands and PCM ring behavior come from
+`crates/victory-hle/src/modules/audio.rs` in VIctory-7900XTX at
+`014d52dedf837d1ac660a0bd256c4704be9eeb40` (Marvisak and contributors,
+GPL-3.0-or-later). The decoder uses the existing `x2x-formats` XMA codec.
+The synthetic ACP test checks 26 PCM blocks, ring wrap, input exhaustion
+and disable. A separate opt-in smoke sends a decoded synthetic silent
+frame through the host XAudio2.9 export resolved by the title import path.
+Windows consumed all 512 samples on the default output device. The title
+mixer and intro synchronization still require a title run.
+
 ## Host D3D12 smoke — 2026-11-30
 
 The opt-in host D3D12 smoke tests passed on Microsoft Basic Render Driver (WARP)

@@ -105,7 +105,7 @@ SUBSYSTEMS = (
     ("Audio", (
         ("Decode a synthetic XMA2 frame into PCM", "x2x-formats/src/xma.rs", "noise_frames_decode_to_a_frame_of_samples"),
         ("Decode synthetic multichannel Opus packets", "x2x-formats/src/opus.rs", "multichannel_packets_match_the_direct_decoder"),
-        ("Play decoded audio through the Windows output device",),
+        ("Play decoded audio through the Windows output device", "x2x-hle/src/modules/audio/xaudio_test.rs", "windows_xaudio2_consumes_decoded_pcm"),
         ("Keep intro audio synchronized with video",),
     ), ("Play voice lines through the title's audio path", "Apply reverb to a voice and verify the output")),
     ("Files and streaming", (
