@@ -33,6 +33,8 @@ pub struct ShaderInfo {
     pub program: Option<ProgramInfo>,
     pub natives: Vec<NativeInfo>,
     pub native_errors: Vec<String>,
+    /// The whole container (`offset..offset + total`), for translation.
+    pub container: Vec<u8>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -175,6 +177,11 @@ pub fn inspect_bytes(data: &[u8]) -> Vec<Inspection> {
                             .push(format!("{} at +{:#x}: {error}", part.fourcc, part.offset)),
                     }
                 }
+                let total = u32::from_le_bytes(
+                    data[offset + 0x18..offset + 0x1c]
+                        .try_into()
+                        .expect("container header is in bounds"),
+                ) as usize;
                 inspections.push(Inspection::Found(ShaderInfo {
                     offset,
                     digest: container.digest,
@@ -187,6 +194,7 @@ pub fn inspect_bytes(data: &[u8]) -> Vec<Inspection> {
                     program,
                     natives,
                     native_errors,
+                    container: data[offset..offset + total].to_vec(),
                 }));
             }
             Err(error) => inspections.push(Inspection::Malformed(error.to_string())),

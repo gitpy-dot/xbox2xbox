@@ -89,12 +89,23 @@ pub fn run_translate(paths: Vec<PathBuf>, options: TranslateOptions) -> Result<(
         options.jobs > 0,
         "translation jobs must be greater than zero"
     );
-    if options.validate {
-        bail!("DXIL validation is unavailable: no dxil.dll validator bridge is connected");
-    }
     if options.pipelines {
         bail!("host pipeline creation is unavailable: no D3D12 pipeline backend is connected");
     }
+    #[cfg(not(windows))]
+    if options.validate {
+        bail!("DXIL validation needs dxil.dll, which only Windows provides");
+    }
+    #[cfg(windows)]
+    let mut validator = if options.validate {
+        let path = emit::validator::Validator::default_path();
+        Some(
+            emit::validator::Validator::load(path.as_deref())
+                .map_err(|error| anyhow::anyhow!("dxil validator unavailable: {error}"))?,
+        )
+    } else {
+        None
+    };
 
     let paths = paths_or_game(paths)?;
     let hashes = options.warm.as_deref().map(read_hashes).transpose()?;
@@ -109,7 +120,7 @@ pub fn run_translate(paths: Vec<PathBuf>, options: TranslateOptions) -> Result<(
     let mut totals = Totals::default();
 
     println!(
-        "backend: deterministic SM 6.6 emission for supported resourceless wave32 PS/CS programs"
+        "backend: deterministic SM 6.6 DXIL emission (vertex, pixel, compute and mesh programs)"
     );
     println!(
         "mode: {}",
@@ -160,6 +171,11 @@ pub fn run_translate(paths: Vec<PathBuf>, options: TranslateOptions) -> Result<(
                         println!("  native error: {error}");
                     }
                     let translation = translate_info(&info);
+                    #[cfg(windows)]
+                    let translation = match validator.as_mut() {
+                        Some(validator) => validate_translation(validator, translation),
+                        None => translation,
+                    };
                     totals.translated += translation.containers.len();
                     totals.unsupported += translation.errors.len();
                     if let Some(root) = &cache_root {
@@ -223,7 +239,7 @@ pub fn run_shaders(paths: Vec<PathBuf>, options: ShadersOptions) -> Result<()> {
     );
 
     println!(
-        "backend: deterministic SM 6.6 emission for supported resourceless wave32 PS/CS programs"
+        "backend: deterministic SM 6.6 DXIL emission (vertex, pixel, compute and mesh programs)"
     );
     println!("mode: DXIL translation cache");
     println!("jobs: {}", options.jobs);
@@ -320,6 +336,23 @@ pub fn run_warm(options: WarmOptions) -> Result<()> {
         options.again,
         options.used
     )
+}
+
+/// Validates and signs every emitted container; rejected ones become errors.
+#[cfg(windows)]
+fn validate_translation(
+    validator: &mut emit::validator::Validator,
+    mut translation: Translation,
+) -> Translation {
+    let mut validated = Vec::with_capacity(translation.containers.len());
+    for mut container in translation.containers.drain(..) {
+        match validator.validate(&mut container) {
+            Ok(()) => validated.push(container),
+            Err(error) => translation.errors.push(format!("validation: {error}")),
+        }
+    }
+    translation.containers = validated;
+    translation
 }
 
 fn paths_or_game(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
@@ -451,11 +484,17 @@ fn digest_hex(info: &ShaderInfo) -> String {
 
 fn translate_info(info: &ShaderInfo) -> Translation {
     let mut translation = Translation::default();
+    let Ok(container) = x2x_shader::Container::parse(&info.container) else {
+        translation
+            .errors
+            .push(format!("container at +{:#x} does not parse", info.offset));
+        return translation;
+    };
     for (index, native) in info.natives.iter().enumerate() {
-        match emit::emit_native(&native.program) {
+        match translate_native(&container, &native.program) {
             Ok(shader) => {
                 translation.indices.push(index);
-                translation.containers.push(shader.container);
+                translation.containers.push(shader.dxil);
             }
             Err(error) => translation
                 .errors
@@ -463,6 +502,33 @@ fn translate_info(info: &ShaderInfo) -> Translation {
         }
     }
     translation
+}
+
+/// The translator's stages for one native program, as the reference runs
+/// them: spilled user data, structurisation, resource tracing, I/O raising,
+/// then emission.
+fn translate_native(
+    container: &x2x_shader::Container<'_>,
+    native: &x2x_shader::NativeProgram,
+) -> Result<emit::HostShader, x2x_shader::ShaderError> {
+    let program = x2x_shader::spill::build(native)?;
+    let structured = x2x_shader::structure::structure(&program);
+    let resources = x2x_shader::resource::track(
+        &program,
+        &native.layout,
+        native.stage,
+        structured.as_ref().ok(),
+    )?;
+    let raised = x2x_shader::io::raise(&program, native)?;
+    let structured = structured?;
+    emit::emit_with_retries(
+        container,
+        native,
+        &program,
+        &structured,
+        &raised,
+        &resources,
+    )
 }
 
 fn cache_translation(
@@ -562,7 +628,6 @@ fn publish_if_absent(path: &Path, bytes: &[u8]) -> Result<bool> {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
-    use x2x_shader::native::{self, HwStage};
 
     struct TestDir(PathBuf);
 
@@ -593,31 +658,59 @@ mod tests {
         }
     }
 
-    fn info(offset: usize) -> ShaderInfo {
-        let program = native::NativeProgram {
-            stage: HwStage::Cs,
-            wave64: false,
-            vgprs: 4,
-            layout: Vec::new(),
-            used: Vec::new(),
-            io: native::StageIo::Cs(native::ComputeIo {
-                rsrc2: 0,
-                threads: [1, 1, 1],
-            }),
-            code: 0xbf81_0000u32.to_le_bytes().to_vec(),
-        };
-        ShaderInfo {
-            offset,
-            digest: [0xab; 16],
-            version: (1, 0),
-            parts: vec![("ACCC".into(), program.code.len() + 24)],
-            program: None,
-            natives: vec![crate::shader_info::NativeInfo {
-                part: "ACCC".into(),
-                program,
-            }],
-            native_errors: Vec::new(),
+    /// One synthetic FSPX compute program (`s_endpgm` only) in a container's
+    /// DXIL part: the shape the container-level translator takes.
+    fn fspx_container() -> Vec<u8> {
+        let code = 0xbf81_0000u32.to_le_bytes();
+        let mut packet = [0u8; 0x20];
+        for (index, threads) in [1u16, 1, 1].iter().enumerate() {
+            packet[0x0c + 2 * index..0x0e + 2 * index].copy_from_slice(&threads.to_le_bytes());
         }
+        packet[0x12..0x14].copy_from_slice(&(1u16 << 4).to_le_bytes());
+        // rsrc1: one VGPR granule; rsrc2: no system SGPRs.
+        let mut metadata = [0u8; 0x18 + 32];
+        metadata[0x18] = 0x43;
+        metadata[8..12].copy_from_slice(&1u32.to_le_bytes());
+        let entries: [(u32, &[u8]); 3] = [(0, &packet), (6, &code), (7, &metadata)];
+        let mut blob = vec![0u8; 0x10 + 16 * 3];
+        blob[..4].copy_from_slice(b"FSPX");
+        blob[4..8].copy_from_slice(&1u32.to_le_bytes());
+        blob[8..12].copy_from_slice(&3u32.to_le_bytes());
+        let mut offset = 0x10 + 16 * 3;
+        for (index, (kind, data)) in entries.iter().enumerate() {
+            let at = 0x10 + 16 * index;
+            blob[at..at + 4].copy_from_slice(&kind.to_le_bytes());
+            blob[at + 4..at + 8].copy_from_slice(&(offset as u32).to_le_bytes());
+            blob[at + 8..at + 12].copy_from_slice(&(data.len() as u32).to_le_bytes());
+            offset += data.len();
+        }
+        for (_, data) in entries {
+            blob.extend_from_slice(data);
+        }
+        let total = 0x20 + 4 + 8 + blob.len();
+        let mut container = Vec::with_capacity(total);
+        container.extend_from_slice(b"DXBC");
+        container.extend_from_slice(&[0; 16]);
+        container.extend_from_slice(&1u16.to_le_bytes());
+        container.extend_from_slice(&0u16.to_le_bytes());
+        container.extend_from_slice(&(total as u32).to_le_bytes());
+        container.extend_from_slice(&1u32.to_le_bytes());
+        container.extend_from_slice(&((0x20 + 4) as u32).to_le_bytes());
+        container.extend_from_slice(b"DXIL");
+        container.extend_from_slice(&(blob.len() as u32).to_le_bytes());
+        container.extend_from_slice(&blob);
+        container
+    }
+
+    fn info(offset: usize) -> ShaderInfo {
+        let container = fspx_container();
+        let mut info = match inspect_bytes(&container).into_iter().next() {
+            Some(Inspection::Found(info)) => info,
+            other => panic!("synthetic container is not found: {other:?}"),
+        };
+        info.offset = offset;
+        info.digest = [0xab; 16];
+        info
     }
 
     #[test]

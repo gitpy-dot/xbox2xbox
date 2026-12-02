@@ -866,6 +866,8 @@ name = "x2x-shader"
 version = "0.1.0"
 dependencies = [
  "thiserror",
+ "windows",
+ "windows-sys",
 ]
 
 [[package]]

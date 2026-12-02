@@ -84,7 +84,7 @@ impl<'a> Container<'a> {
         for index in 0..count {
             let table_offset = HEADER_SIZE + 4 * index;
             let offset = u32_at(data, table_offset)? as usize;
-            if offset < table_end || !offset.is_multiple_of(4) {
+            if offset < table_end {
                 return Err(ShaderError::Malformed(
                     "part offset is not aligned past the table",
                 ));

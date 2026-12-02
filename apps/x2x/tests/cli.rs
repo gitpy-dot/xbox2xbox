@@ -557,15 +557,19 @@ fn config_fails_cleanly_when_an_output_path_is_inside_the_repository() {
 }
 
 fn synthetic_fspx_part() -> Vec<u8> {
+    synthetic_fspx_part_with(&[0xbf81_0000]) // s_endpgm
+}
+
+fn synthetic_fspx_part_with(code: &[u32]) -> Vec<u8> {
     const HEADER: usize = 0x10;
     const ENTRIES: usize = 3;
     const PACKET: usize = HEADER + ENTRIES * 16;
     const PACKET_BYTES: usize = 0x1c;
     const CODE: usize = PACKET + PACKET_BYTES;
-    const CODE_BYTES: usize = 4;
-    const META: usize = CODE + CODE_BYTES;
+    let code_bytes = code.len() * 4;
+    let meta = CODE + code_bytes;
     const META_BYTES: usize = 0x18;
-    let total = META + META_BYTES;
+    let total = meta + META_BYTES;
 
     let mut out = Vec::with_capacity(total);
     out.extend_from_slice(b"FSPX");
@@ -574,8 +578,8 @@ fn synthetic_fspx_part() -> Vec<u8> {
     out.extend_from_slice(&(total as u32).to_le_bytes());
     for (kind, offset, size) in [
         (0u32, PACKET as u32, PACKET_BYTES as u32),
-        (6, CODE as u32, CODE_BYTES as u32),
-        (7, META as u32, META_BYTES as u32),
+        (6, CODE as u32, code_bytes as u32),
+        (7, meta as u32, META_BYTES as u32),
     ] {
         out.extend_from_slice(&kind.to_le_bytes());
         out.extend_from_slice(&offset.to_le_bytes());
@@ -587,17 +591,22 @@ fn synthetic_fspx_part() -> Vec<u8> {
         put16(&mut out, PACKET + 0x0c + 2 * index, value);
     }
     put16(&mut out, PACKET + 0x12, 1 << 4); // wave32
-    out.extend_from_slice(&0xbf81_0000u32.to_le_bytes()); // s_endpgm
+    for word in code {
+        out.extend_from_slice(&word.to_le_bytes());
+    }
     out.extend_from_slice(&0x403u32.to_le_bytes());
     out.extend_from_slice(&4u32.to_le_bytes()); // metadata size - 0x14
-    out.extend_from_slice(&1u32.to_le_bytes()); // code dwords
+    out.extend_from_slice(&(code.len() as u32).to_le_bytes()); // code dwords
     out.extend_from_slice(&0u64.to_le_bytes());
     out.extend_from_slice(&[0x40, 0, 0, 0]);
     out
 }
 
 fn synthetic_shader_container() -> Vec<u8> {
-    let part = synthetic_fspx_part();
+    synthetic_shader_container_with(synthetic_fspx_part())
+}
+
+fn synthetic_shader_container_with(part: Vec<u8>) -> Vec<u8> {
     let table = 0x20 + 4;
     let total = table + 8 + part.len();
     let mut out = Vec::with_capacity(total);
@@ -667,7 +676,7 @@ fn translate_list_is_read_only_and_reports_bounded_dxil_emission() {
     let text = stdout(&output);
     for expected in [
         "mode: read-only list",
-        "deterministic SM 6.6 emission",
+        "deterministic SM 6.6 DXIL emission",
         "native programs: 1",
         "DXIL: 1 emitted, 0 unsupported",
         "shaders: 1, selected: 1",
@@ -811,8 +820,10 @@ fn shaders_caches_dxil_and_writes_an_external_untranslated_list() {
 #[test]
 fn shaders_lists_only_genuinely_unsupported_native_programs() {
     let temp = TempDir::new();
-    let mut bytes = synthetic_shader_container();
-    put16(&mut bytes, 0x24 + 8 + 0x40 + 0x12, 0); // wave64
+    let bytes = synthetic_shader_container_with(synthetic_fspx_part_with(&[
+        0xbfed_0000, // undefined SOPP opcode
+        0xbf81_0000, // s_endpgm
+    ]));
     let path = temp.write("unsupported.bin", &bytes);
     let list = temp.path().join("unsupported.txt");
     let output = command_with_cache(
@@ -835,7 +846,7 @@ fn shaders_lists_only_genuinely_unsupported_native_programs() {
     let report = std::fs::read_to_string(&list).unwrap();
     assert!(report.contains("abababababababababababababababab"));
     assert!(report.contains("ACCC[0]"));
-    assert!(report.contains("wave64 emission"));
+    assert!(report.contains("unknown opcode"), "{report}");
     assert_eq!(
         std::fs::read_dir(temp.path().join("cache/shaders/translations"))
             .unwrap()
@@ -867,14 +878,33 @@ fn shaders_refuses_an_untranslated_list_inside_the_source_tree() {
 }
 
 #[test]
-fn unavailable_validate_pipeline_and_warm_backends_fail_without_writing_cache() {
+fn validate_uses_the_dxil_validator_or_reports_it_unavailable() {
+    let temp = TempDir::new();
+    let path = temp.write("shaders.bin", &synthetic_shader_container());
+    let output = command_with_cache(&temp, &["translate", path.to_str().unwrap(), "--validate"])
+        .output()
+        .unwrap();
+    if output.status.success() {
+        assert!(
+            stdout(&output).contains("DXIL: 1 emitted, 0 unsupported"),
+            "{}",
+            stdout(&output)
+        );
+    } else {
+        assert!(
+            stderr(&output).contains("dxil validator unavailable"),
+            "{}",
+            stderr(&output)
+        );
+    }
+    assert!(!temp.path().join("cache").exists());
+}
+
+#[test]
+fn unavailable_pipeline_and_warm_backends_fail_without_writing_cache() {
     let temp = TempDir::new();
     let path = temp.write("shaders.bin", &synthetic_shader_container());
     for (args, expected) in [
-        (
-            vec!["translate", path.to_str().unwrap(), "--validate"],
-            "DXIL validation is unavailable",
-        ),
         (
             vec!["translate", path.to_str().unwrap(), "--pipelines"],
             "host pipeline creation is unavailable",

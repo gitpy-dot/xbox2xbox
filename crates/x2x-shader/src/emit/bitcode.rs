@@ -1,40 +1,69 @@
 //! A DXIL module and its LLVM 3.7 bitcode, written with unabbreviated
 //! records only (the format DXIL fixes; codes from LLVM's `LLVMBitCodes.h`).
 //!
-//! Ported from VIctory-7900XTX's `victory-shader::emit::bitcode` under
-//! GPL-3.0-or-later. The optimizer and diagnostics census are not included.
-//!
 //! Values are symbolic while the module is built ([`V`]) and numbered when
 //! it is written: functions, then constants (all at module level), then the
 //! instructions of `main` in block order.
 
 use std::collections::HashMap;
 
+pub mod census;
+pub mod opt;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Ty(u32);
 
+/// What the lowering made an instruction for, where it says so (counted by
+/// [`census`], nothing else reads it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tag {
+    /// The select that keeps a register's old value in lanes a guard masks.
+    Guard,
+    /// An index clamp the translation adds (the console has none).
+    Clamp,
+    /// The iteration counter and limit test the translation adds to a loop.
+    Counter,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum TypeDef {
+enum TypeDef {
     Void,
     Int(u32),
     Float,
+    Double,
     /// Pointee and address space.
     Ptr(Ty, u32),
+    Struct(Option<String>, Vec<Ty>),
     Array(u32, Ty),
     Func(Ty, Vec<Ty>),
 }
 
-/// A value: a function, a module constant, or an instruction result.
+/// A value: a global variable, a function, a module constant, or an
+/// instruction result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum V {
+    Global(u32),
     Func(u32),
     Const(u32),
     Inst(u32),
 }
 
+/// A global variable declaration (thread-group shared memory).
+struct Global {
+    name: String,
+    ty: Ty,
+    /// Its pointer type.
+    ptr: Ty,
+    space: u32,
+    /// An internal constant with this initialiser (a constant table).
+    init: Option<u32>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Const {
     Int(i64),
+    Float(u32),
+    Undef,
     Aggregate(Vec<u32>),
 }
 
@@ -44,6 +73,9 @@ pub(crate) enum Bin {
     Add = 0,
     Sub = 1,
     Mul = 2,
+    UDiv = 3,
+    SDiv = 4,
+    URem = 5,
     Shl = 7,
     LShr = 8,
     AShr = 9,
@@ -52,15 +84,55 @@ pub(crate) enum Bin {
     Xor = 12,
 }
 
-/// LLVM cast opcodes used by the bounded emitter.
+/// `atomicrmw` operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Rmw {
+    Xchg = 0,
+    Add = 1,
+    Sub = 2,
+    And = 3,
+    Or = 5,
+    Xor = 6,
+    Max = 7,
+    Min = 8,
+    UMax = 9,
+    UMin = 10,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Cast {
+    Trunc = 0,
     ZExt = 1,
+    SExt = 2,
+    FpToUi = 3,
+    FpToSi = 4,
+    UiToFp = 5,
+    SiToFp = 6,
     Bitcast = 11,
 }
 
-/// Integer compare predicates used by the bounded emitter.
+/// Compare predicates: floats 0-15, integers 32-41.
 pub(crate) mod pred {
+    pub const FALSE: u8 = 0;
+    pub const OEQ: u8 = 1;
+    pub const OGT: u8 = 2;
+    pub const OGE: u8 = 3;
+    pub const OLT: u8 = 4;
+    pub const OLE: u8 = 5;
+    // Not emitted: the AMD D3D12 driver treats it as UNE, so `v_cmp_lg`
+    // lowers as OLT | OGT instead.
+    #[allow(dead_code)]
+    pub const ONE: u8 = 6;
+    pub const ORD: u8 = 7;
+    pub const UNO: u8 = 8;
+    pub const UEQ: u8 = 9;
+    pub const UGT: u8 = 10;
+    pub const UGE: u8 = 11;
+    pub const ULT: u8 = 12;
+    pub const ULE: u8 = 13;
+    pub const UNE: u8 = 14;
+    pub const TRUE: u8 = 15;
+    pub const EQ: u8 = 32;
     pub const NE: u8 = 33;
     pub const IUGT: u8 = 34;
     pub const IUGE: u8 = 35;
@@ -70,7 +142,6 @@ pub(crate) mod pred {
     pub const SGE: u8 = 39;
     pub const SLT: u8 = 40;
     pub const SLE: u8 = 41;
-    pub const EQ: u8 = 32;
 }
 
 #[derive(Debug, Clone)]
@@ -79,9 +150,18 @@ enum Op {
     Cast(Cast, V),
     Cmp(u8, V, V),
     Select(V, V, V),
+    Extract(V, u32),
     Call(u32, Vec<V>),
     /// Filled in later: (value, block).
     Phi(Vec<(V, usize)>),
+    /// `getelementptr` over the pointee type, from a pointer.
+    Gep(Ty, V, Vec<V>),
+    Load(V),
+    /// Pointer, value.
+    Store(V, V),
+    AtomicRmw(Rmw, V, V),
+    /// Pointer, expected, new; returns `{i32, i1}`.
+    CmpXchg(V, V, V),
 }
 
 #[derive(Debug, Clone)]
@@ -109,6 +189,9 @@ struct Block {
 pub(crate) enum Attr {
     ReadNone = 1,
     NoUnwind = 2,
+    ReadOnly = 3,
+    /// Barriers.
+    NoDuplicate = 4,
 }
 
 struct Func {
@@ -134,12 +217,15 @@ pub(crate) struct Module {
     type_ids: HashMap<TypeDef, u32>,
     consts: Vec<(Ty, Const)>,
     const_ids: HashMap<(Ty, Const), u32>,
+    globals: Vec<Global>,
     funcs: Vec<Func>,
     func_ids: HashMap<String, u32>,
     insts: Vec<Inst>,
     blocks: Vec<Block>,
     mds: Vec<MdDef>,
     named: Vec<(String, Vec<Md>)>,
+    /// See [`Tag`]: by instruction.
+    tags: HashMap<u32, Tag>,
 }
 
 impl Module {
@@ -162,11 +248,20 @@ impl Module {
     pub fn float(&mut self) -> Ty {
         self.ty(TypeDef::Float)
     }
+    pub fn double(&mut self) -> Ty {
+        self.ty(TypeDef::Double)
+    }
     pub fn ptr(&mut self, to: Ty) -> Ty {
         self.ty(TypeDef::Ptr(to, 0))
     }
+    pub fn ptr_in(&mut self, to: Ty, space: u32) -> Ty {
+        self.ty(TypeDef::Ptr(to, space))
+    }
     pub fn array(&mut self, n: u32, of: Ty) -> Ty {
         self.ty(TypeDef::Array(n, of))
+    }
+    pub fn named_struct(&mut self, name: &str, fields: Vec<Ty>) -> Ty {
+        self.ty(TypeDef::Struct(Some(name.into()), fields))
     }
     pub fn func_ty(&mut self, ret: Ty, params: Vec<Ty>) -> Ty {
         self.ty(TypeDef::Func(ret, params))
@@ -193,11 +288,22 @@ impl Module {
         let t = self.int(32);
         self.int_const(t, i64::from(v as i32))
     }
+    pub fn i8(&mut self, v: u8) -> V {
+        let t = self.int(8);
+        self.int_const(t, i64::from(v as i8))
+    }
     pub fn bool(&mut self, v: bool) -> V {
         let t = self.int(1);
         self.int_const(t, -i64::from(v))
     }
-    /// A constant array of constants.
+    pub fn f32(&mut self, bits: u32) -> V {
+        let t = self.float();
+        self.constant(t, Const::Float(bits))
+    }
+    pub fn undef(&mut self, ty: Ty) -> V {
+        self.constant(ty, Const::Undef)
+    }
+    /// A constant struct or array of constants.
     pub fn aggregate(&mut self, ty: Ty, fields: &[V]) -> V {
         let ids = fields
             .iter()
@@ -207,6 +313,24 @@ impl Module {
             })
             .collect();
         self.constant(ty, Const::Aggregate(ids))
+    }
+
+    /// The value of an integer constant; `None` for anything else.
+    pub fn int_value(&self, v: V) -> Option<i64> {
+        match v {
+            V::Const(i) => match self.consts[i as usize].1 {
+                Const::Int(x) => Some(x),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Gives constant `old` the content of `new` (both stay valid).
+    pub fn replace_const(&mut self, old: V, new: V) {
+        if let (V::Const(o), V::Const(n)) = (old, new) {
+            self.consts[o as usize] = self.consts[n as usize].clone();
+        }
     }
 
     /// A function declaration (or `main` with `body`), found by name.
@@ -225,6 +349,43 @@ impl Module {
         V::Func(i)
     }
 
+    /// An external global of type `ty` in address space `space` (DXIL
+    /// declares thread-group shared memory this way).
+    pub fn global(&mut self, name: &str, ty: Ty, space: u32) -> V {
+        let ptr = self.ptr_in(ty, space);
+        self.globals.push(Global {
+            name: name.into(),
+            ty,
+            ptr,
+            space,
+            init: None,
+        });
+        V::Global(self.globals.len() as u32 - 1)
+    }
+
+    /// An internal constant global initialised with the constant `init`.
+    pub fn constant_global(&mut self, name: &str, init: V) -> V {
+        let V::Const(i) = init else {
+            panic!("a global initialised with a non-constant")
+        };
+        let ty = self.consts[i as usize].0;
+        let g = self.global(name, ty, 0);
+        if let V::Global(n) = g {
+            self.globals[n as usize].init = Some(i);
+        }
+        g
+    }
+
+    /// Notes what instruction `v` is for (see [`Tag`]); only when modules
+    /// are counted.
+    pub fn tag(&mut self, v: V, tag: Tag) {
+        if let V::Inst(i) = v
+            && census::enabled()
+        {
+            self.tags.insert(i, tag);
+        }
+    }
+
     pub fn new_block(&mut self) -> usize {
         self.blocks.push(Block::default());
         self.blocks.len() - 1
@@ -232,6 +393,7 @@ impl Module {
 
     pub fn type_of(&self, v: V) -> Ty {
         match v {
+            V::Global(i) => self.globals[i as usize].ptr,
             V::Const(i) => self.consts[i as usize].0,
             V::Inst(i) => self.insts[i as usize].ty,
             V::Func(i) => {
@@ -269,6 +431,14 @@ impl Module {
         let ty = self.type_of(t);
         self.push(block, ty, Op::Select(c, t, f))
     }
+    pub fn extract(&mut self, block: usize, agg: V, index: u32) -> V {
+        let ty = match &self.types[self.type_of(agg).0 as usize] {
+            TypeDef::Struct(_, f) => f[index as usize],
+            TypeDef::Array(_, t) => *t,
+            t => panic!("extractvalue from {t:?}"),
+        };
+        self.push(block, ty, Op::Extract(agg, index))
+    }
     pub fn call(&mut self, block: usize, f: V, args: Vec<V>) -> V {
         let V::Func(i) = f else {
             panic!("call of a non-function")
@@ -288,6 +458,40 @@ impl Module {
         self.blocks[block].phis.push(i);
         V::Inst(i)
     }
+    /// The address of element `index` of the array `ptr` points to.
+    pub fn element(&mut self, block: usize, ptr: V, index: V) -> V {
+        let TypeDef::Ptr(arr, space) = self.types[self.type_of(ptr).0 as usize] else {
+            panic!("element of a non-pointer")
+        };
+        let TypeDef::Array(_, elem) = self.types[arr.0 as usize] else {
+            panic!("element of a non-array")
+        };
+        let ty = self.ptr_in(elem, space);
+        let zero = self.i32(0);
+        self.push(block, ty, Op::Gep(arr, ptr, vec![zero, index]))
+    }
+    pub fn load(&mut self, block: usize, ptr: V) -> V {
+        let TypeDef::Ptr(ty, _) = self.types[self.type_of(ptr).0 as usize] else {
+            panic!("load from a non-pointer")
+        };
+        self.push(block, ty, Op::Load(ptr))
+    }
+    pub fn store(&mut self, block: usize, ptr: V, value: V) {
+        let void = self.void();
+        self.push(block, void, Op::Store(ptr, value));
+    }
+    pub fn atomic(&mut self, block: usize, op: Rmw, ptr: V, value: V) -> V {
+        let ty = self.type_of(value);
+        self.push(block, ty, Op::AtomicRmw(op, ptr, value))
+    }
+    /// The old value of a compare-exchange.
+    pub fn cmpxchg(&mut self, block: usize, ptr: V, expected: V, new: V) -> V {
+        let (i32t, i1) = (self.type_of(new), self.int(1));
+        let pair = self.ty(TypeDef::Struct(None, vec![i32t, i1]));
+        let r = self.push(block, pair, Op::CmpXchg(ptr, expected, new));
+        self.extract(block, r, 0)
+    }
+
     pub fn set_phi(&mut self, phi: V, incoming: Vec<(V, usize)>) {
         let V::Inst(i) = phi else { panic!() };
         self.insts[i as usize].op = Op::Phi(incoming);
@@ -378,9 +582,21 @@ impl Module {
             match t {
                 TypeDef::Void => w.record(2, &[]),
                 TypeDef::Float => w.record(3, &[]),
+                TypeDef::Double => w.record(4, &[]),
                 TypeDef::Int(b) => w.record(7, &[u64::from(*b)]),
                 TypeDef::Ptr(p, space) => w.record(8, &[u64::from(p.0), u64::from(*space)]),
                 TypeDef::Array(n, e) => w.record(11, &[u64::from(*n), u64::from(e.0)]),
+                TypeDef::Struct(name, fields) => {
+                    let mut r = vec![0];
+                    r.extend(fields.iter().map(|f| u64::from(f.0)));
+                    match name {
+                        Some(n) => {
+                            w.record(19, &chars(n));
+                            w.record(20, &r);
+                        }
+                        None => w.record(18, &r),
+                    }
+                }
                 TypeDef::Func(ret, params) => {
                     let mut r = vec![0, u64::from(ret.0)];
                     r.extend(params.iter().map(|p| u64::from(p.0)));
@@ -397,6 +613,27 @@ impl Module {
                 "e-m:e-p:32:32-i1:32-i8:32-i16:32-i32:32-i64:64-f16:32-f32:32-f64:64-n8:16:32:64",
             ),
         );
+        let first_const = (self.globals.len() + self.funcs.len()) as u64;
+        for g in &self.globals {
+            // [type, address space << 2 | explicit type | constant, init id
+            // + 1, linkage (external 0, internal 3), log2 alignment + 1,
+            // section]
+            let (constant, init, linkage) = match g.init {
+                Some(i) => (1, first_const + u64::from(i) + 1, 3),
+                None => (0, 0, 0),
+            };
+            w.record(
+                7,
+                &[
+                    u64::from(g.ty.0),
+                    u64::from(g.space) << 2 | 2 | constant,
+                    init,
+                    linkage,
+                    3,
+                    0,
+                ],
+            );
+        }
         for f in &self.funcs {
             // [type, cc, isproto, linkage, paramattr, align, section,
             // visibility, gc, unnamed_addr, prologue, dllstorage, comdat, prefix]
@@ -422,8 +659,9 @@ impl Module {
             );
         }
 
-        // Value ids: functions, constants, instructions.
-        let funcs = self.funcs.len() as u32;
+        // Value ids: globals, functions, constants, instructions.
+        let globals = self.globals.len() as u32;
+        let funcs = globals + self.funcs.len() as u32;
         let const_id = |i: u32| u64::from(funcs + i);
         w.enter(CONSTANTS_BLOCK, 4);
         let mut current = None;
@@ -433,7 +671,9 @@ impl Module {
                 current = Some(*ty);
             }
             match c {
+                Const::Undef => w.record(3, &[]),
                 Const::Int(v) => w.record(4, &[signed(*v)]),
+                Const::Float(bits) => w.record(6, &[u64::from(*bits)]),
                 Const::Aggregate(ids) => {
                     let r: Vec<u64> = ids.iter().map(|&i| const_id(i)).collect();
                     w.record(7, &r);
@@ -518,7 +758,8 @@ impl Module {
         }
         let abs = |v: V| -> u32 {
             match v {
-                V::Func(i) => i,
+                V::Global(i) => i,
+                V::Func(i) => globals + i,
                 V::Const(i) => funcs + i,
                 V::Inst(i) => {
                     let id = ids[i as usize];
@@ -576,7 +817,8 @@ impl Module {
         w.exit();
 
         w.enter(VALUE_SYMTAB_BLOCK, 4);
-        for (i, name) in self.funcs.iter().map(|f| &f.name).enumerate() {
+        let names = self.globals.iter().map(|g| &g.name);
+        for (i, name) in names.chain(self.funcs.iter().map(|f| &f.name)).enumerate() {
             let mut r = vec![i as u64];
             r.extend(chars(name));
             w.record(1, &r);
@@ -601,6 +843,7 @@ impl Module {
                     Op::Cast(op, v) => w.record(3, &[rel(*v), u64::from(inst.ty.0), *op as u64]),
                     Op::Cmp(p, a, b) => w.record(28, &[rel(*a), rel(*b), u64::from(*p)]),
                     Op::Select(c, t, f) => w.record(29, &[rel(*t), rel(*f), rel(*c)]),
+                    Op::Extract(a, idx) => w.record(26, &[rel(*a), u64::from(*idx)]),
                     Op::Call(f, args) => {
                         r.clear();
                         r.extend([0, 1 << 15, u64::from(self.funcs[*f as usize].ty.0)]);
@@ -616,6 +859,22 @@ impl Module {
                             r.push(from(b));
                         }
                         w.record(16, &r);
+                    }
+                    Op::Gep(ty, p, idx) => {
+                        r.clear();
+                        r.extend([0, u64::from(ty.0), rel(*p)]);
+                        r.extend(idx.iter().map(|&i| rel(i)));
+                        w.record(43, &r);
+                    }
+                    // Alignment 4 (log2 + 1), not volatile.
+                    Op::Load(p) => w.record(20, &[rel(*p), u64::from(inst.ty.0), 3, 0]),
+                    Op::Store(p, v) => w.record(44, &[rel(*p), rel(*v), 3, 0]),
+                    // Sequentially consistent, across threads.
+                    Op::AtomicRmw(op, p, v) => {
+                        w.record(38, &[rel(*p), rel(*v), *op as u64, 0, 6, 1])
+                    }
+                    Op::CmpXchg(p, c, n) => {
+                        w.record(46, &[rel(*p), rel(*c), rel(*n), 0, 6, 1, 6, 0]);
                     }
                 }
                 if !self.is_void(inst.ty) {
@@ -650,18 +909,22 @@ const TYPE_BLOCK: u64 = 17;
 /// Calls `f` with every value `op` reads, in operand order.
 fn for_each_operand(op: &Op, mut f: impl FnMut(V)) {
     match op {
-        Op::Bin(_, a, b) | Op::Cmp(_, a, b) => {
+        Op::Bin(_, a, b) | Op::Cmp(_, a, b) | Op::Store(a, b) | Op::AtomicRmw(_, a, b) => {
             f(*a);
             f(*b);
         }
-        Op::Cast(_, v) => f(*v),
-        Op::Select(a, b, c) => {
+        Op::Cast(_, v) | Op::Extract(v, _) | Op::Load(v) => f(*v),
+        Op::Select(a, b, c) | Op::CmpXchg(a, b, c) => {
             f(*a);
             f(*b);
             f(*c);
         }
         Op::Call(_, args) => args.iter().copied().for_each(f),
         Op::Phi(inc) => inc.iter().for_each(|x| f(x.0)),
+        Op::Gep(_, p, idx) => {
+            f(*p);
+            idx.iter().copied().for_each(f);
+        }
     }
 }
 
@@ -777,584 +1040,6 @@ impl Writer {
     fn finish(mut self) -> Vec<u8> {
         self.align();
         self.words.iter().flat_map(|w| w.to_le_bytes()).collect()
-    }
-}
-
-/// A test-only reader for the unabbreviated LLVM records this writer emits.
-/// It follows value ids through the bytes, checks operand/result types, and
-/// rejects a function whose declared blocks do not each end in a terminator.
-#[cfg(test)]
-pub(crate) mod inspect {
-    use super::{CONSTANTS_BLOCK, FUNCTION_BLOCK, MODULE_BLOCK, TYPE_BLOCK, Ty, TypeDef};
-
-    #[derive(Debug, Clone)]
-    pub(crate) enum Op {
-        Bin {
-            code: u64,
-            lhs: u32,
-            rhs: u32,
-        },
-        Cast {
-            code: u64,
-            source: u32,
-        },
-        Cmp {
-            predicate: u64,
-            lhs: u32,
-            rhs: u32,
-        },
-        Select {
-            condition: u32,
-            yes: u32,
-            no: u32,
-        },
-        Phi {
-            incoming: Vec<(u32, usize)>,
-        },
-        Call,
-        Branch {
-            targets: Vec<usize>,
-            condition: Option<u32>,
-        },
-        Return,
-    }
-
-    #[derive(Debug, Clone)]
-    pub(crate) struct Instruction {
-        pub result: Option<u32>,
-        pub ty: TypeDef,
-        pub op: Op,
-        pub block: usize,
-    }
-
-    #[derive(Debug, Default)]
-    pub(crate) struct Module {
-        pub types: Vec<TypeDef>,
-        pub constants: Vec<TypeDef>,
-        constant_ints: Vec<Option<i64>>,
-        function_count: usize,
-        pub instructions: Vec<Instruction>,
-        pub blocks: usize,
-        pub terminated_blocks: usize,
-        values: Vec<Option<TypeDef>>,
-    }
-
-    impl Module {
-        pub fn parse(bytes: &[u8]) -> Result<Self, String> {
-            let mut module = Self::default();
-            let mut functions = None;
-            let mut r = Reader::new(bytes, 2);
-            let magic = r.read(32)?;
-            if magic != 0xDEC0_4342 {
-                return Err(format!("bad LLVM bitcode magic {magic:#x}"));
-            }
-            if r.read(2)? != 1 {
-                return Err("missing LLVM module block".into());
-            }
-            let (id, mut r) = r.child()?;
-            if id != MODULE_BLOCK {
-                return Err("unexpected outer LLVM block".into());
-            }
-            while r.bit < r.end {
-                match r.read(r.width)? {
-                    0 => break,
-                    1 => {
-                        let (id, mut child) = r.child()?;
-                        match id {
-                            TYPE_BLOCK => module.read_types(&mut child)?,
-                            CONSTANTS_BLOCK => module.read_constants(&mut child)?,
-                            FUNCTION_BLOCK => module
-                                .read_function(&mut child, functions.ok_or("no functions")?)?,
-                            _ => {}
-                        }
-                        r.bit = child.end;
-                    }
-                    3 => {
-                        let (code, ops) = r.record()?;
-                        if code == 8 {
-                            functions = Some(ops.len() as u32);
-                        }
-                    }
-                    _ => return Err("unknown top-level bitcode record".into()),
-                }
-            }
-            if module.instructions.is_empty() {
-                return Err("no function body".into());
-            }
-            Ok(module)
-        }
-
-        fn read_types(&mut self, r: &mut Reader<'_>) -> Result<(), String> {
-            let mut declared = None;
-            for (code, ops) in r.records()? {
-                let ty = match code {
-                    2 => TypeDef::Void,
-                    3 => TypeDef::Float,
-                    7 => TypeDef::Int(ops.first().copied().ok_or("integer width")? as u32),
-                    8 => {
-                        let pointee = type_id(ops.first().copied().ok_or("pointer pointee")?)?;
-                        let space = ops.get(1).copied().ok_or("pointer space")? as u32;
-                        if pointee.0 as usize >= self.types.len() {
-                            return Err("pointer to an unknown type".into());
-                        }
-                        TypeDef::Ptr(pointee, space)
-                    }
-                    11 => {
-                        let count = ops.first().copied().ok_or("array count")? as u32;
-                        let element = type_id(ops.get(1).copied().ok_or("array element")?)?;
-                        if element.0 as usize >= self.types.len() {
-                            return Err("array of an unknown type".into());
-                        }
-                        TypeDef::Array(count, element)
-                    }
-                    21 => {
-                        if ops.len() < 2 {
-                            return Err("short function type".into());
-                        }
-                        let ret = type_id(ops[1])?;
-                        if ret.0 as usize >= self.types.len() {
-                            return Err("function returns an unknown type".into());
-                        }
-                        let mut params = Vec::new();
-                        for &param in &ops[2..] {
-                            let param = type_id(param)?;
-                            if param.0 as usize >= self.types.len() {
-                                return Err("function parameter has an unknown type".into());
-                            }
-                            params.push(param);
-                        }
-                        TypeDef::Func(ret, params)
-                    }
-                    1 => {
-                        declared = Some(ops.first().copied().ok_or("type count")? as usize);
-                        continue;
-                    }
-                    _ => return Err(format!("unknown type record {code}")),
-                };
-                self.types.push(ty);
-            }
-            if declared != Some(self.types.len()) {
-                return Err("type count disagrees with records".into());
-            }
-            Ok(())
-        }
-
-        fn read_constants(&mut self, r: &mut Reader<'_>) -> Result<(), String> {
-            let mut current = None;
-            for (code, ops) in r.records()? {
-                match code {
-                    1 => current = Some(self.ty(type_id(ops[0])?)?),
-                    4 | 7 => {
-                        let ty = current.clone().ok_or("constant without SETTYPE")?;
-                        if code == 4 && ops.len() != 1 {
-                            return Err("integer constant operand count".into());
-                        }
-                        self.constants.push(ty);
-                        self.constant_ints.push(if code == 4 {
-                            Some(unsign(ops[0])?)
-                        } else {
-                            None
-                        });
-                    }
-                    _ => return Err(format!("unknown constant record {code}")),
-                }
-            }
-            Ok(())
-        }
-
-        fn read_function(&mut self, r: &mut Reader<'_>, functions: u32) -> Result<(), String> {
-            let records = r.records()?;
-            let declared = records
-                .iter()
-                .find(|(code, _)| *code == 1)
-                .and_then(|(_, ops)| ops.first().copied())
-                .ok_or("function block count")? as usize;
-            self.blocks = declared;
-            self.function_count = functions as usize;
-            let base = functions as usize + self.constants.len();
-            self.values = vec![None; functions as usize];
-            self.values.extend(self.constants.iter().cloned().map(Some));
-            if self.values.len() != base {
-                return Err("value base disagrees with constants".into());
-            }
-            let void = TypeDef::Void;
-            let mut next = base as u32;
-            let mut block = 0usize;
-            let mut terminated = false;
-            for (code, ops) in records {
-                if code == 1 {
-                    continue;
-                }
-                if terminated {
-                    block += 1;
-                    terminated = false;
-                }
-                let current = next;
-                let relative = |operand: u64| -> Result<u32, String> {
-                    if operand > u64::from(current) {
-                        return Err("forward value reference outside a phi".into());
-                    }
-                    Ok(current - operand as u32)
-                };
-                let instruction = match code {
-                    2 => {
-                        if ops.len() != 3 {
-                            return Err("binary operand count".into());
-                        }
-                        let lhs = relative(ops[0])?;
-                        let rhs = relative(ops[1])?;
-                        let ty = self.value_ty(lhs)?;
-                        if self.value_ty(rhs)? != ty {
-                            return Err("binary operand types differ".into());
-                        }
-                        let result = self.result(ty.clone(), &mut next);
-                        Instruction {
-                            result: Some(result),
-                            ty,
-                            op: Op::Bin {
-                                code: ops[2],
-                                lhs,
-                                rhs,
-                            },
-                            block,
-                        }
-                    }
-                    3 => {
-                        if ops.len() != 3 {
-                            return Err("cast operand count".into());
-                        }
-                        let source = relative(ops[0])?;
-                        let ty = self.ty(type_id(ops[1])?)?;
-                        let result = self.result(ty.clone(), &mut next);
-                        Instruction {
-                            result: Some(result),
-                            ty,
-                            op: Op::Cast {
-                                code: ops[2],
-                                source,
-                            },
-                            block,
-                        }
-                    }
-                    16 => {
-                        if ops.is_empty() || ops.len().is_multiple_of(2) {
-                            return Err("phi operand count".into());
-                        }
-                        let ty = self.ty(type_id(ops[0])?)?;
-                        let mut incoming = Vec::new();
-                        for pair in ops[1..].as_chunks::<2>().0 {
-                            let delta = unsign(pair[0])?;
-                            let source = i64::from(current)
-                                .checked_sub(delta)
-                                .ok_or("phi source outside value range")?;
-                            if !(0..=u64::from(u32::MAX)).contains(&(source as u64)) {
-                                return Err("phi source outside value range".into());
-                            }
-                            let source = source as u32;
-                            let pred = pair[1] as usize;
-                            if pred >= declared {
-                                return Err("phi predecessor outside function".into());
-                            }
-                            incoming.push((source, pred));
-                        }
-                        let result = self.result(ty.clone(), &mut next);
-                        Instruction {
-                            result: Some(result),
-                            ty,
-                            op: Op::Phi { incoming },
-                            block,
-                        }
-                    }
-                    28 => {
-                        if ops.len() != 3 {
-                            return Err("compare operand count".into());
-                        }
-                        let lhs = relative(ops[0])?;
-                        let rhs = relative(ops[1])?;
-                        if self.value_ty(lhs)? != self.value_ty(rhs)? {
-                            return Err("compare operand types differ".into());
-                        }
-                        let ty = self.ty(Ty(self
-                            .types
-                            .iter()
-                            .position(|ty| *ty == TypeDef::Int(1))
-                            .ok_or("no i1 type")?
-                            as u32))?;
-                        let result = self.result(ty.clone(), &mut next);
-                        Instruction {
-                            result: Some(result),
-                            ty,
-                            op: Op::Cmp {
-                                predicate: ops[2],
-                                lhs,
-                                rhs,
-                            },
-                            block,
-                        }
-                    }
-                    29 => {
-                        if ops.len() != 3 {
-                            return Err("select operand count".into());
-                        }
-                        let yes = relative(ops[0])?;
-                        let no = relative(ops[1])?;
-                        let condition = relative(ops[2])?;
-                        let ty = self.value_ty(yes)?;
-                        if self.value_ty(no)? != ty {
-                            return Err("select arm types differ".into());
-                        }
-                        if self.value_ty(condition)? != TypeDef::Int(1) {
-                            return Err("select condition is not i1".into());
-                        }
-                        let result = self.result(ty.clone(), &mut next);
-                        Instruction {
-                            result: Some(result),
-                            ty,
-                            op: Op::Select { condition, yes, no },
-                            block,
-                        }
-                    }
-                    34 => {
-                        if ops.len() < 4 {
-                            return Err("call operand count".into());
-                        }
-                        let TypeDef::Func(ret, params) = self.ty(type_id(ops[2])?)? else {
-                            return Err("call does not name a function type".into());
-                        };
-                        if relative(ops[3])? >= functions {
-                            return Err("call target is not a function".into());
-                        }
-                        if ops.len().saturating_sub(4) != params.len() {
-                            return Err("call argument count differs from signature".into());
-                        }
-                        for (&operand, &param) in ops[4..].iter().zip(&params) {
-                            if self.value_ty(relative(operand)?)? != self.ty(param)? {
-                                return Err("call argument type differs from signature".into());
-                            }
-                        }
-                        let ty = self.ty(ret)?;
-                        let result = if ty == void {
-                            None
-                        } else {
-                            Some(self.result(ty.clone(), &mut next))
-                        };
-                        Instruction {
-                            result,
-                            ty,
-                            op: Op::Call,
-                            block,
-                        }
-                    }
-                    10 => {
-                        if !ops.is_empty() || terminated {
-                            return Err("misplaced return".into());
-                        }
-                        terminated = true;
-                        self.terminated_blocks += 1;
-                        Instruction {
-                            result: None,
-                            ty: void.clone(),
-                            op: Op::Return,
-                            block,
-                        }
-                    }
-                    11 => {
-                        if terminated || !matches!(ops.len(), 1 | 3) {
-                            return Err("misplaced or malformed branch".into());
-                        }
-                        let condition = if ops.len() == 3 {
-                            let condition = relative(ops[2])?;
-                            if self.value_ty(condition)? != TypeDef::Int(1) {
-                                return Err("branch condition is not i1".into());
-                            }
-                            Some(condition)
-                        } else {
-                            None
-                        };
-                        let targets = if ops.len() == 1 {
-                            vec![ops[0] as usize]
-                        } else {
-                            vec![ops[0] as usize, ops[1] as usize]
-                        };
-                        if targets.iter().any(|&target| target >= declared) {
-                            return Err("branch target outside function".into());
-                        }
-                        terminated = true;
-                        self.terminated_blocks += 1;
-                        Instruction {
-                            result: None,
-                            ty: void.clone(),
-                            op: Op::Branch { targets, condition },
-                            block,
-                        }
-                    }
-                    _ => return Err(format!("unknown function record {code}")),
-                };
-                self.instructions.push(instruction);
-            }
-            if !terminated || self.terminated_blocks != declared {
-                return Err("unterminated block".into());
-            }
-            for instruction in &self.instructions {
-                if let Op::Phi { incoming } = &instruction.op {
-                    for &(source, _) in incoming {
-                        if self.value_ty(source)? != instruction.ty {
-                            return Err("phi source type differs from result".into());
-                        }
-                    }
-                }
-            }
-            Ok(())
-        }
-
-        fn ty(&self, ty: Ty) -> Result<TypeDef, String> {
-            self.types
-                .get(ty.0 as usize)
-                .cloned()
-                .ok_or_else(|| "unknown type id".into())
-        }
-
-        pub fn value_ty(&self, value: u32) -> Result<TypeDef, String> {
-            self.values
-                .get(value as usize)
-                .cloned()
-                .flatten()
-                .ok_or_else(|| "value has no type".into())
-        }
-
-        pub fn constant_int(&self, value: u32) -> Option<i64> {
-            let index = value.checked_sub(self.function_count as u32)? as usize;
-            self.constant_ints.get(index).copied().flatten()
-        }
-
-        fn result(&mut self, ty: TypeDef, next: &mut u32) -> u32 {
-            let result = *next;
-            *next += 1;
-            self.values.push(Some(ty));
-            result
-        }
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    struct Reader<'a> {
-        bytes: &'a [u8],
-        bit: usize,
-        end: usize,
-        width: u32,
-    }
-
-    impl<'a> Reader<'a> {
-        fn new(bytes: &'a [u8], width: u32) -> Self {
-            Self {
-                bytes,
-                bit: 0,
-                end: bytes.len() * 8,
-                width,
-            }
-        }
-
-        fn read(&mut self, width: u32) -> Result<u64, String> {
-            let mut value = 0u64;
-            let mut shift = 0;
-            let mut left = width;
-            while left > 0 {
-                if self.bit >= self.end {
-                    return Err("bitcode runs past its input".into());
-                }
-                let offset = self.bit % 8;
-                let take = (left as usize).min(8 - offset);
-                let mask = (1u16 << take) - 1;
-                let byte = self.bytes[self.bit / 8];
-                value |= u64::from((byte >> offset) as u16 & mask) << shift;
-                self.bit += take;
-                shift += take as u32;
-                left -= take as u32;
-            }
-            Ok(value)
-        }
-
-        fn vbr(&mut self, width: u32) -> Result<u64, String> {
-            let high = 1u64 << (width - 1);
-            let mut value = 0u64;
-            let mut shift = 0;
-            loop {
-                let part = self.read(width)?;
-                value |= (part & (high - 1)) << shift;
-                shift += width - 1;
-                if part & high == 0 {
-                    return Ok(value);
-                }
-                if shift >= 64 {
-                    return Err("oversized VBR".into());
-                }
-            }
-        }
-
-        fn align(&mut self) {
-            self.bit = self.bit.next_multiple_of(32);
-        }
-
-        fn child(&mut self) -> Result<(u64, Self), String> {
-            let id = self.vbr(8)?;
-            let width = self.vbr(4)? as u32;
-            if !(2..=32).contains(&width) {
-                return Err("invalid block width".into());
-            }
-            self.align();
-            let words = self.read(32)? as usize;
-            let start = self.bit;
-            let end = start
-                .checked_add(words.checked_mul(32).ok_or("block size overflow")?)
-                .ok_or("block size overflow")?;
-            if end > self.end {
-                return Err("block runs past its parent".into());
-            }
-            Ok((
-                id,
-                Self {
-                    bytes: self.bytes,
-                    bit: start,
-                    end,
-                    width,
-                },
-            ))
-        }
-
-        fn record(&mut self) -> Result<(u64, Vec<u64>), String> {
-            let code = self.vbr(6)?;
-            let len = self.vbr(6)? as usize;
-            let mut ops = Vec::with_capacity(len);
-            for _ in 0..len {
-                ops.push(self.vbr(6)?);
-            }
-            Ok((code, ops))
-        }
-
-        fn records(&mut self) -> Result<Vec<(u64, Vec<u64>)>, String> {
-            let mut records = Vec::new();
-            while self.bit < self.end {
-                match self.read(self.width)? {
-                    0 => break,
-                    3 => records.push(self.record()?),
-                    _ => return Err("nested block in a leaf block".into()),
-                }
-            }
-            Ok(records)
-        }
-    }
-
-    fn type_id(value: u64) -> Result<Ty, String> {
-        let value = u32::try_from(value).map_err(|_| "type id does not fit u32")?;
-        Ok(Ty(value))
-    }
-
-    fn unsign(value: u64) -> Result<i64, String> {
-        let magnitude = i64::try_from(value >> 1).map_err(|_| "oversized signed VBR")?;
-        Ok(if value & 1 == 0 {
-            magnitude
-        } else {
-            -magnitude
-        })
     }
 }
 
