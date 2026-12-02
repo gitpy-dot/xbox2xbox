@@ -88,7 +88,9 @@ See [Progress](#progress-tracking) for what they count.
 
 The map above starts with seven subsystem bars. Each counts checklist items with
 a linked test in the branch. The checklist lists acceptance criteria and goals
-beyond parity. CI reports test results.
+beyond parity. CI reports test results. Below the crate maps, one bar per title
+tracks playable progress; GTA VI and Minecraft Preview are both at 0% until an
+accepted run of that title exists, so the bars move on evidence, not on code size.
 
 [Subsystem checklist](https://torvaldsdev.github.io/xbox2xbox/progress.html#subsystems)
 

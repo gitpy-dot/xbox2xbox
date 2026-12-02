@@ -143,5 +143,15 @@ class GpuProgressTests(unittest.TestCase):
         self.assertIn("descriptor_heap.slot#11", measured["groups"][0]["todo_names"])
 
 
+class GameProgressTests(unittest.TestCase):
+    def test_widget_lists_each_title_at_zero(self):
+        body, height = progress.game_progress(1000, 0)
+        svg = "\n".join(body)
+        for name, _ in progress.GAMES:
+            self.assertIn(name, svg)
+        self.assertEqual(svg.count(">0%</text>"), len(progress.GAMES))
+        self.assertGreater(height, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
