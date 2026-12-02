@@ -644,19 +644,19 @@ def tile_grid(title, data, top):
     return parts, HEADER + -(-len(groups) // GRID_COLUMNS) * GRID_ROW
 
 
-def game_progress(width, top):
-    """One labelled bar per title, under the Medium modules map."""
-    row = 26
+def game_progress(width, top, x=0):
+    """One labelled bar per title, under Medium modules and above GFX10."""
+    row = 24
     parts = [f'<desc>{escape(", ".join(f"{name} {percent}%" for name, percent in GAMES))}</desc>',
-             plain_text(16, top + 20, "Game progress", 18)]
+             plain_text(x + 4, top + 20, "Game progress", 18)]
     for index, (name, percent) in enumerate(GAMES):
         y = top + HEADER + index * row
-        left, right = 240, width - 80
-        parts.extend([plain_text(16, y + 13, name, 14),
+        left, right = x + 170, x + width - 60
+        parts.extend([plain_text(x + 16, y + 12, name, 14),
                       rect(left, y + 4, right - left, 10, TODO_COLOR, 0)])
         if percent:
             parts.append(rect(left, y + 4, (right - left) * percent / 100, 10, DONE_COLOR, 0))
-        parts.append(plain_text(width - 24, y + 14, f"{percent:g}%", 14, "end"))
+        parts.append(plain_text(x + width - 16, y + 13, f"{percent:g}%", 14, "end"))
     return parts, HEADER + row * len(GAMES) + 4
 
 
@@ -676,13 +676,13 @@ def render(exports, shaders, gpu, subsystems, performance):
     for index, (title, data) in enumerate(zip(MODULE_TIERS[:2], tiers[:2])):
         body += treemap(title, data, index * (PANEL_WIDTH + GAP), top)
     top += row if tiers[:2] else 0
-    games, height = game_progress(width, top + 6)
-    body += games
-    top += height + 6
     if len(tiers) > 2:
         grid, height = tile_grid(MODULE_TIERS[2], tiers[2], top + 10)
         body += grid
         top += height + 10
+    games, height = game_progress(PANEL_WIDTH, top + 6, PANEL_WIDTH + GAP)
+    body += games
+    top += height + 6
     body += treemap("GFX10 opcodes decoded", shaders, 0, top)
     top += row
     body += treemap("D3D12.X methods", gpu, 0, top)
