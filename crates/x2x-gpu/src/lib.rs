@@ -55,6 +55,7 @@ pub mod port;
 pub mod port_view;
 pub mod relay;
 pub mod root;
+pub mod small_pool;
 pub mod title_memory;
 
 #[cfg(windows)]

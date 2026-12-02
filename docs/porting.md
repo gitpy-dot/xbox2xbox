@@ -146,6 +146,29 @@ probes at command-list submissions no more often than the cadence. The
 per-queue retention counters are wired into submission but have no
 producers yet — upload and shadow paths will fill them as they land.
 
+## Small-resource pool — 2026-12-02
+
+`x2x-gpu/src/small_pool.rs` implements roadmap §Память и стриминг item 3.
+Default-heap buffers of 256 KiB or less are placed at 64 KiB multiples (the
+host's placement alignment) in 4 MiB heaps reserved for buffers; larger
+buffers keep the committed path. Behavior is modeled on VIctory-xmem's
+`victory-gpu/src/card_pool.rs` (commit `4e6fdc0`, author Bushyon; reviewed
+revision `d04424865976b18bc0eab85f376e8fef1fe71218` — behavioral reference,
+the code here is our own). The pool keeps its own COM reference to every
+placed buffer and frees a slot only when no other holder remains, so work
+recorded against a buffer still keeps its slot alive; an emptied heap is
+released at the same reclaim, and a heap that moves into its index keeps its
+buffers' records consistent. `X2X_SMALL_POOL=0` restores the committed path.
+Explicit heaps and placed resources report through the memory telemetry
+categories added earlier. Tests cover the slot arithmetic, heap removal and a
+5 000-buffer fill; a WARP smoke (opt-in, `X2X_GPU_SMOKE=1`) places buffers,
+checks distinct aligned addresses, heap release and slot reuse at the same
+offset. No producer creates buffers through the pool yet — the upload and
+bookkeeping paths that will (roadmap items 3–5 wiring) are still committed
+ones; read-back equivalence against the committed path is therefore tested
+only for the existing committed smoke, and remains to be pinned when the
+first producer lands.
+
 ## Background-work throttle — 2026-12-02
 
 `x2x-gpu/src/budget_gate.rs` implements roadmap §Память и стриминг item 2
