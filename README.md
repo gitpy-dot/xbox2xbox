@@ -7,14 +7,14 @@ VRAM**. The first gameplay performance target is **1080p at 30 FPS with ray
 tracing off**. System RAM targets are **32 GB first, then 16 GB**. See the
 [development roadmap](docs/roadmap.md) for milestones and acceptance tests.
 
-[![HLE exports](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/badge-exports.svg)](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/progress.html)
-[![GFX10 opcodes decoded](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/badge-shaders.svg)](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/progress.html)
-[![D3D12.X methods](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/badge-gpu.svg)](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/progress.html)
-[![implemented in 7 days](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/badge-week.svg)](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/history.html)
+[![HLE exports](https://torvaldsdev.github.io/xbox2xbox/badge-exports.svg)](https://torvaldsdev.github.io/xbox2xbox/progress.html)
+[![GFX10 opcodes decoded](https://torvaldsdev.github.io/xbox2xbox/badge-shaders.svg)](https://torvaldsdev.github.io/xbox2xbox/progress.html)
+[![D3D12.X methods](https://torvaldsdev.github.io/xbox2xbox/badge-gpu.svg)](https://torvaldsdev.github.io/xbox2xbox/progress.html)
+[![implemented in 7 days](https://torvaldsdev.github.io/xbox2xbox/badge-week.svg)](https://torvaldsdev.github.io/xbox2xbox/history.html)
 
-[![progress map](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/progress.svg)](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/progress.html)
+[![progress map](https://torvaldsdev.github.io/xbox2xbox/progress.svg)](https://torvaldsdev.github.io/xbox2xbox/progress.html)
 
-[Branch progress](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/progress.html) · [Branch history](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/history.html) · [Main progress](https://torvaldsdev.github.io/xbox2xbox/progress.html) · [Agent guide](AGENTS.md)
+[Progress](https://torvaldsdev.github.io/xbox2xbox/progress.html) · [History](https://torvaldsdev.github.io/xbox2xbox/history.html) · [Agent guide](AGENTS.md)
 
 ## About
 
@@ -58,8 +58,7 @@ host-backed world rendering and real-title acceptance remain incomplete. No
 title is claimed playable. Tests use synthetic images and the project's own
 probe. The architecture, contracts and roadmap are specified in
 [AGENTS.md](AGENTS.md).
-The badges above show the current `agent/complete-project` branch. The separate
-`main` measurement remains available at [Progress](https://torvaldsdev.github.io/xbox2xbox/progress.html).
+The badges above show the current `main` branch.
 See [Progress](#progress-tracking) for what they count.
 
 ## How it works
@@ -83,7 +82,7 @@ The map above starts with six subsystem bars. Each counts checklist items with
 a linked test in the branch. The checklist lists acceptance criteria and goals
 beyond parity. CI reports test results.
 
-[Subsystem checklist](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/progress.html#subsystems)
+[Subsystem checklist](https://torvaldsdev.github.io/xbox2xbox/progress.html#subsystems)
 
 The map also tracks average FPS, peak VRAM and peak RAM over time. Record
 xbox2xbox runs in [`tools/performance_history.json`](tools/performance_history.json)
@@ -91,7 +90,7 @@ using the same scene, capture window, hardware and settings throughout. Add
 each sample in date order with `date` (YYYY-MM-DD), the full `commit` SHA,
 `fps`, `vram_gib` and `ram_gib`, and describe the run conditions in `scenario`
 and `configuration`.
-[Performance history](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/progress.html#performance)
+[Performance history](https://torvaldsdev.github.io/xbox2xbox/progress.html#performance)
 
 The three coverage badges above measure the source tree:
 
