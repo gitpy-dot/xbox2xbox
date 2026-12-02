@@ -2,14 +2,16 @@
 
 **A compatibility layer that runs Xbox Series X|S titles natively on Windows.**
 
-[![HLE exports](https://torvaldsdev.github.io/xbox2xbox/badge-exports.svg)](https://torvaldsdev.github.io/xbox2xbox/progress.html)
-[![GFX10 opcodes decoded](https://torvaldsdev.github.io/xbox2xbox/badge-shaders.svg)](https://torvaldsdev.github.io/xbox2xbox/progress.html)
-[![D3D12.X methods](https://torvaldsdev.github.io/xbox2xbox/badge-gpu.svg)](https://torvaldsdev.github.io/xbox2xbox/progress.html)
-[![implemented in 7 days](https://torvaldsdev.github.io/xbox2xbox/badge-week.svg)](https://torvaldsdev.github.io/xbox2xbox/history.html)
+**Development progress · `agent/complete-project`**
 
-[![progress map](https://torvaldsdev.github.io/xbox2xbox/progress.svg)](https://torvaldsdev.github.io/xbox2xbox/progress.html)
+[![HLE exports](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/badge-exports.svg)](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/progress.html)
+[![GFX10 opcodes decoded](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/badge-shaders.svg)](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/progress.html)
+[![D3D12.X methods](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/badge-gpu.svg)](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/progress.html)
+[![implemented in 7 days](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/badge-week.svg)](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/history.html)
 
-[Progress](https://torvaldsdev.github.io/xbox2xbox/progress.html) · [History](https://torvaldsdev.github.io/xbox2xbox/history.html) · [Agent guide](AGENTS.md)
+[![progress map](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/progress.svg)](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/progress.html)
+
+[Progress](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/progress.html) · [History](https://torvaldsdev.github.io/xbox2xbox/branches/agent/complete-project/history.html) · [Main progress](https://torvaldsdev.github.io/xbox2xbox/progress.html) · [Agent guide](AGENTS.md)
 
 ## About
 
@@ -79,8 +81,10 @@ about whether a title runs. Three metrics:
 [`progress.html`](https://torvaldsdev.github.io/xbox2xbox/progress.html);
 [`tools/progress_history.py`](tools/progress_history.py) renders one point per UTC
 day for [`history.html`](https://torvaldsdev.github.io/xbox2xbox/history.html).
-GitHub Actions regenerates the site on relevant pushes to `main` and daily, and
-posts a delta report on pull requests that touch the measured sources.
+GitHub Pages publishes a snapshot for each branch. The root report tracks
+`main`. The badges at the top track development on `agent/complete-project`.
+Reports refresh on relevant changes to `main`, after PR progress checks, and
+daily. Each publication rebuilds the branch reports together.
 
 ## Building
 

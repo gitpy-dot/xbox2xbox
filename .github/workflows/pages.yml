@@ -4,14 +4,19 @@ on:
   push:
     branches: [main]
     paths:
+      - crates/x2x-hle/**
+      - crates/x2x-shader/**
+      - crates/x2x-gpu/**
       - .github/workflows/pages.yml
-      - .github/workflows/pages-progress.yml
       - tools/progress.py
       - tools/progress_history.py
       - tools/hle_surface.txt
       - tools/d3d12x_surface.txt
       - tools/rdna_isa.txt
   workflow_dispatch:
+  workflow_run:
+    workflows: [Progress report]
+    types: [completed]
   schedule:
     - cron: '37 4 * * *'
 
@@ -34,10 +39,30 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
-      - name: Measure current progress
-        run: python3 tools/progress.py "$RUNNER_TEMP/site"
-      - name: Measure progress history
-        run: python3 tools/progress_history.py "$RUNNER_TEMP/site"
+      - name: Test progress measurement
+        run: python3 -m unittest discover -s tools
+      - name: Measure all branch progress
+        run: |
+          set -euo pipefail
+          site="$RUNNER_TEMP/site"
+          mkdir -p "$site"
+          git fetch origin '+refs/heads/*:refs/remotes/origin/*'
+          index=0
+          while IFS= read -r branch; do
+            [ "$branch" = HEAD ] && continue
+            index=$((index + 1))
+            tree="$RUNNER_TEMP/tree-$index"
+            git worktree add --detach "$tree" "origin/$branch"
+            if [ "$branch" = main ]; then
+              out="$site"
+            else
+              out="$site/branches/$branch"
+            fi
+            echo "Measuring $branch"
+            X2X_PROGRESS_REF="$branch" python3 tools/progress.py --root "$tree" "$out"
+            X2X_PROGRESS_REF="$branch" python3 tools/progress_history.py --ref "origin/$branch" "$out"
+            git worktree remove --force "$tree"
+          done < <(git for-each-ref --format='%(refname:strip=3)' refs/remotes/origin | sort)
       - uses: actions/upload-pages-artifact@v5
         with:
           path: ${{ runner.temp }}/site
