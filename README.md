@@ -10,6 +10,9 @@ tracing off**. System RAM targets are **32 GB first, then 16 GB**. See the
 [![HLE exports](https://torvaldsdev.github.io/xbox2xbox/badge-exports.svg)](https://torvaldsdev.github.io/xbox2xbox/progress.html)
 [![GFX10 opcodes decoded](https://torvaldsdev.github.io/xbox2xbox/badge-shaders.svg)](https://torvaldsdev.github.io/xbox2xbox/progress.html)
 [![D3D12.X methods](https://torvaldsdev.github.io/xbox2xbox/badge-gpu.svg)](https://torvaldsdev.github.io/xbox2xbox/progress.html)
+[![console exports](https://torvaldsdev.github.io/xbox2xbox/badge-console.svg)](https://torvaldsdev.github.io/xbox2xbox/progress.html)
+[![parity items](https://torvaldsdev.github.io/xbox2xbox/badge-parity.svg)](https://torvaldsdev.github.io/xbox2xbox/progress.html#subsystems)
+[![titles running](https://torvaldsdev.github.io/xbox2xbox/badge-titles.svg)](https://torvaldsdev.github.io/xbox2xbox/progress.html)
 [![implemented in 7 days](https://torvaldsdev.github.io/xbox2xbox/badge-week.svg)](https://torvaldsdev.github.io/xbox2xbox/history.html)
 
 [![progress map](https://torvaldsdev.github.io/xbox2xbox/progress.svg)](https://torvaldsdev.github.io/xbox2xbox/progress.html)
@@ -92,6 +95,12 @@ beyond parity. CI reports test results. Below the crate maps, one bar per title
 tracks playable progress; GTA VI and Minecraft Preview are both at 0% until an
 accepted run of that title exists, so the bars move on evidence, not on code size.
 
+Each treemap square is one item: green when implemented, amber when only a stub
+body exists, grey when not present. A colour key under each map heading lists the
+states in that section. The **parity items** badge counts the subsystem checklist
+items with a linked test; the **titles running** badge counts titles with an
+accepted run, so it matches the game bars.
+
 [Subsystem checklist](https://torvaldsdev.github.io/xbox2xbox/progress.html#subsystems)
 
 The map also tracks average FPS, peak VRAM and peak RAM over time. Record
@@ -102,7 +111,9 @@ each sample in date order with `date` (YYYY-MM-DD), the full `commit` SHA,
 and `configuration`.
 [Performance history](https://torvaldsdev.github.io/xbox2xbox/progress.html#performance)
 
-The three coverage badges above measure the source tree:
+The four coverage badges above measure the source tree; **parity items** and
+**titles running** count the subsystem checklist and accepted title runs
+described below, and **implemented in 7 days** is export growth over the week.
 
 * **HLE exports** — the reference layer's declared console API surface
   ([`tools/hle_surface.txt`](tools/hle_surface.txt)) against
@@ -127,6 +138,15 @@ The three coverage badges above measure the source tree:
   reference prefixes (`DescriptorHeap` → `descriptor_heap`, and so on). Wired means
   the slot calls a real function; it does not mean the
   method's GPU behavior is complete or correct.
+* **Console exports** — the console-only export-name surface of the console OS
+  DLLs from [`omonkeyz/xbox-emulator`](https://github.com/omonkeyz/xbox-emulator)
+  (GPL-3.0, commit `a618736`): every export a same-named PC System32 DLL lacks.
+  The datasets hold names only and are committed as the same git blobs in
+  [`tools/progress/data`](tools/progress/data) under the recorded owner exception.
+  An export counts as implemented when our HLE implements an export of that exact
+  name. A square is lighter when one of the dataset's analysed titles (Fortnite,
+  Minecraft, Terraria, Trackmania, XDefiant) imports it; the shading never changes
+  the count.
 
 [`tools/progress.py`](tools/progress.py) renders the badges, the treemap and
 [`progress.html`](https://torvaldsdev.github.io/xbox2xbox/progress.html);

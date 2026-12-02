@@ -251,3 +251,29 @@ and lowers them later; it has no standalone `range::build` module. xbox2xbox's
 blueprint requires a separate range pass, so x2x will add it as an explicit
 extension: begin with a safe over-approximation and narrow `v_movrel*` ranges
 only when per-lane structure proves the bound. Unproven ranges stay wide.
+
+## Progress map widget states — 2026-12-02
+
+The three-state treemap colouring (implemented / stub / not implemented), the
+per-section colour key and the `parity items` and `titles running` badges in
+`tools/progress.py` are adapted from `omonkeyz/xbox-emulator`
+(https://github.com/omonkeyz/xbox-emulator, commit
+a618736df799d21d9a565d08893355fc3c96fdf5, GPL-3.0), section colouring and
+legend in its `tools/progress/gen.py`. Only the presentation idea is taken; the
+measurement rules, data model and rendering are xbox2xbox's own. No game or
+proprietary data is copied.
+
+## Xbox console libraries dataset — 2026-12-02
+
+The console-libraries section of the progress map counts exports from
+`tools/progress/data/console_exports.json` and shades cells for imports from
+`tools/progress/data/title_imports.json`. Both files come from
+`omonkeyz/xbox-emulator` (https://github.com/omonkeyz/xbox-emulator, commit
+a618736df799d21d9a565d08893355fc3c96fdf5, GPL-3.0), `tools/progress/data/`,
+and are committed as the same git blobs (lines LF-normalized by
+`.gitattributes`).
+They contain DLL, export and import names only — no code or assets — and the
+asset-policy checker accepts exactly these blobs (size and git hash), with the
+owner decision of 2026-12-02 recorded in `xtask/src/policy.rs` and AGENTS §2.2.
+The measurement (which export our HLE implements) and all rendering are
+xbox2xbox's own.

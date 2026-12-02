@@ -40,13 +40,35 @@ struct Exception {
     reason: &'static str,
 }
 
-const EXCEPTIONS: &[Exception] = &[Exception {
-    path: "crates/x2x-formats/src/bcpack-tables.bin",
-    size: 77_982,
-    git_blob: "1e548501764588b06e2ed47aa7fed263cd797f3b",
-    reason: "owner-approved BCPack tables (2026-11-29), SHA-256 \
-             1f1d4760419202bb5672f0c428ce51e456b5d08fbaec8f371d043fd94e01c36b",
-}];
+const EXCEPTIONS: &[Exception] = &[
+    Exception {
+        path: "crates/x2x-formats/src/bcpack-tables.bin",
+        size: 77_982,
+        git_blob: "1e548501764588b06e2ed47aa7fed263cd797f3b",
+        reason: "owner-approved BCPack tables (2026-11-29), SHA-256 \
+                 1f1d4760419202bb5672f0c428ce51e456b5d08fbaec8f371d043fd94e01c36b",
+    },
+    // Owner decision (2026-12-02): the Xbox console-library progress map
+    // uses the two datasets published by omonkeyz/xbox-emulator (GPL-3.0,
+    // commit a618736df799d21d9a565d08893355fc3c96fdf5). They hold only
+    // DLL/export names and import name lists, not code or assets, and are
+    // committed as the same git blobs (LF-normalized by .gitattributes);
+    // any edit breaks the blob check on purpose.
+    Exception {
+        path: "tools/progress/data/console_exports.json",
+        size: 2_097_562,
+        git_blob: "a1c5f2b9aeebe0a5b77157124208b27d273359d9",
+        reason: "owner-approved console export-name dataset (2026-12-02), \
+                 from omonkeyz/xbox-emulator a618736df799d21d9a565d08893355fc3c96fdf5",
+    },
+    Exception {
+        path: "tools/progress/data/title_imports.json",
+        size: 677_999,
+        git_blob: "279fc60ccfcf09a23267fa7ae755abc71bda2e2d",
+        reason: "owner-approved title import-name dataset (2026-12-02), \
+                 from omonkeyz/xbox-emulator a618736df799d21d9a565d08893355fc3c96fdf5",
+    },
+];
 
 /// Signatures of formats that must never be committed.
 const FORBIDDEN_MAGIC: &[(&[u8], &str)] = &[

@@ -1,6 +1,6 @@
 """Measure xbox2xbox progress from the source tree and render the Pages site.
 
-Three metrics, all counted from code, never from running games:
+Four metrics, all counted from code, never from running games:
 
 * HLE exports: the reference layer's declared `hle_export!(Name)` surface
   (tools/hle_surface.txt) against our crates/x2x-hle/src/modules; a reference
@@ -12,6 +12,11 @@ Three metrics, all counted from code, never from running games:
   (tools/d3d12x_surface.txt) against the slots wired to real functions in
   crates/x2x-gpu/src; a slot left unwired logs and fails, so it counts as not
   implemented.
+* Xbox console libraries: the console-only DLL export surface published by
+  omonkeyz/xbox-emulator (tools/progress/data/console_exports.json) against
+  the same HLE export names; a cell is lighter when an analysed title of that
+  dataset imports the export. Proprietary code is not included: the datasets
+  hold names only and are reproduced byte-for-byte.
 
 The tree may be a skeleton with no crates yet: then every reference export and
 D3D12.X method is not implemented and every reference opcode is not decoded, so
@@ -39,6 +44,8 @@ GPU = ROOT / "crates" / "x2x-gpu" / "src"
 ISA = Path(__file__).resolve().parent / "rdna_isa.txt"
 HLE_SURFACE = Path(__file__).resolve().parent / "hle_surface.txt"
 GPU_SURFACE = Path(__file__).resolve().parent / "d3d12x_surface.txt"
+CONSOLE_EXPORTS = Path(__file__).resolve().parent / "progress" / "data" / "console_exports.json"
+TITLE_IMPORTS = Path(__file__).resolve().parent / "progress" / "data" / "title_imports.json"
 
 
 def source_url(ref=None):
@@ -75,12 +82,16 @@ STUB_BODY = (
 )
 REPORT_ROWS = 100
 PANEL_WIDTH, GAP, MAP_HEIGHT, HEADER = 495, 10, 280, 30
+CONSOLE_HEIGHT = 320
 MODULE_TIERS = ("Large modules", "Medium modules", "Small modules")
 # One bar per title. A title stays at 0 until a run of it is accepted, so these
 # percentages move only on evidence, never on code size.
 GAMES = (("GTA VI", 0), ("Minecraft Preview", 0))
 GRID_COLUMNS, GRID_ROW = 12, 28
-DONE_COLOR, TODO_COLOR, BORDER, TEXT = "#2ea043", "#6e7681", "#0d1117", "#ffffff"
+LEGEND_HEIGHT = 18
+DONE_COLOR, PARTIAL_COLOR, TODO_COLOR, BORDER, TEXT = "#2ea043", "#dfb317", "#6e7681", "#0d1117", "#ffffff"
+STATE_COLORS = {"done": DONE_COLOR, "partial": PARTIAL_COLOR, "todo": TODO_COLOR}
+STATE_LABELS = {"done": "implemented", "partial": "stub", "todo": "not implemented"}
 
 # Each parity item covers the specific behavior named here. Evidence is a test
 # in the measured branch, which Pages can link to without running it.
@@ -271,14 +282,86 @@ def collect_exports():
             for export in EXPORT.finditer(masked):
                 if export.group(1) not in declared:
                     declared.append(export.group(1))
-        group = {"name": name, "label": name, "done": 0, "todo": 0, "done_names": [], "todo_names": []}
+        group = {"name": name, "label": name, "done": 0, "partial": 0, "todo": 0,
+                 "done_names": [], "partial_names": [], "todo_names": []}
         for export in declared:
             body = local.get(export, crate.get(export))
-            state = "done" if body is not None and not is_stub(body) else "todo"
+            state = "todo" if body is None else "partial" if is_stub(body) else "done"
             group[state] += 1
             group[f"{state}_names"].append(export)
         groups.append(group)
     return summarize(groups)
+
+
+def export_state_names(data):
+    return ({name for group in data["groups"] for name in group["done_names"]},
+            {name for group in data["groups"] for name in group["partial_names"]})
+
+
+CONSOLE_HOST_PRIORITY = ("kernelbase.dll", "ucrtbase.dll", "ntdll.dll", "combase.dll",
+                         "msvcp_win.dll", "rpcrt4.dll", "sechost.dll", "minuserx.dll",
+                         "oleaut32.dll")
+
+
+def console_hosts(console):
+    """Console library that provides a name an API-set import names without a host."""
+    host, order = {}, sorted(console, key=lambda lib: (
+        CONSOLE_HOST_PRIORITY.index(lib.lower()) if lib.lower() in CONSOLE_HOST_PRIORITY else 99,
+        lib.lower()))
+    for lib in order:
+        for row in console[lib]["exports"]:
+            if row[1] == 0 and row[0] not in host:
+                host[row[0]] = lib.lower()
+    return host
+
+
+def collect_console(done, partial, source=CONSOLE_EXPORTS):
+    """Console-only exports per library, implemented when our HLE has the same export name."""
+    console = json.loads(source.read_text(encoding="utf-8"))
+    groups = []
+    for lib in sorted(console, key=str.casefold):
+        group = {"name": lib.lower(), "label": lib, "done": 0, "partial": 0, "todo": 0,
+                 "done_names": [], "partial_names": [], "todo_names": []}
+        seen = set()
+        for row in console[lib]["exports"]:
+            name = row[0]
+            if row[1] != 0 or name in seen:
+                continue
+            seen.add(name)
+            state = "done" if name in done else "partial" if name in partial else "todo"
+            group[state] += 1
+            group[f"{state}_names"].append(name)
+        if group["done"] + group["partial"] + group["todo"]:
+            groups.append(group)
+    return summarize(groups)
+
+
+def console_title_usage(console=None, titles=TITLE_IMPORTS):
+    """(library, export) pairs an analysed title imports, plus those title names."""
+    console = console if console is not None else json.loads(CONSOLE_EXPORTS.read_text(encoding="utf-8"))
+    data = json.loads(titles.read_text(encoding="utf-8"))
+    direct, by_name = set(), set()
+    for entry in data.values():
+        for modules in entry.get("binaries", {}).values():
+            for module in modules:
+                low = module["module"].lower()
+                functions = module["functions"]
+                hosts = module.get("hosts") or [None] * len(functions)
+                aliases = module.get("names") or [None] * len(functions)
+                for function, host, alias in zip(functions, hosts, aliases):
+                    lib = (host or low).lower()
+                    if lib.startswith(("api-ms-", "ext-ms-")):
+                        by_name.add(function)
+                        continue
+                    direct.add((lib, function))
+                    if alias:
+                        direct.add((lib, alias))
+        for libraries in entry.get("dynamic", {}).values():
+            for lib, functions in libraries.items():
+                direct.update((lib.lower(), function) for function in functions)
+    host = console_hosts(console)
+    direct.update((host[name], name) for name in by_name if name in host)
+    return direct, sorted(data)
 
 
 def select_exports(exports, modules):
@@ -329,9 +412,14 @@ def collect_shaders():
 
 
 def summarize(groups):
+    for group in groups:
+        group.setdefault("partial", 0)
+        group.setdefault("partial_names", [])
     done = sum(g["done"] for g in groups)
-    total = done + sum(g["todo"] for g in groups)
-    return {"done": done, "total": total, "percent": round(100 * done / total, 2) if total else 0, "groups": groups}
+    partial = sum(g["partial"] for g in groups)
+    total = done + partial + sum(g["todo"] for g in groups)
+    return {"done": done, "partial": partial, "total": total,
+            "percent": round(100 * done / total, 2) if total else 0, "groups": groups}
 
 
 def load_surface(path):
@@ -346,24 +434,28 @@ def load_surface(path):
 
 
 def against_surface(measured, surface):
-    """Coverage of the parity surface: a reference entry is done when our code implements it."""
+    """Coverage of the parity surface: done when our code implements an entry, stub when only a body-less or stub body exists."""
     def slot_key(name):
         return f"{name.split('.', 1)[0]}#{name.rsplit('#', 1)[1]}"
 
-    done = {}
+    def keys(names):
+        # GPU surface names carry a vtable slot; compare by kind#slot, not the method label.
+        return {slot_key(name) if "#" in name else name for name in names}
+
+    done, stubbed = {}, {}
     for group in measured["groups"]:
-        names = group["done_names"]
-        if any("#" in name for name in names):
-            names = [slot_key(name) for name in names]
-        done[group["name"]] = set(names)
+        done[group["name"]] = keys(group["done_names"])
+        stubbed[group["name"]] = keys(group.get("partial_names", []))
     groups = []
     for module, names in sorted(surface.items()):
-        implemented = done.get(module, set())
-        keys = [slot_key(name) if "#" in name else name for name in names]
-        done_names = [n for n, key in zip(names, keys) if key in implemented]
-        todo_names = [n for n, key in zip(names, keys) if key not in implemented]
-        groups.append({"name": module, "label": module, "done": len(done_names), "todo": len(todo_names),
-                       "done_names": done_names, "todo_names": todo_names})
+        implemented, partial = done.get(module, set()), stubbed.get(module, set())
+        keyed = [(name, slot_key(name) if "#" in name else name) for name in names]
+        done_names = [name for name, key in keyed if key in implemented]
+        partial_names = [name for name, key in keyed if key not in implemented and key in partial]
+        todo_names = [name for name, key in keyed if key not in implemented and key not in partial]
+        groups.append({"name": module, "label": module, "done": len(done_names), "partial": len(partial_names),
+                       "todo": len(todo_names), "done_names": done_names,
+                       "partial_names": partial_names, "todo_names": todo_names})
     return summarize(groups)
 
 
@@ -462,7 +554,7 @@ def collect_gpu():
     out = []
     for name, files in sorted(groups.items()):
         done = total = 0
-        done_names, todo_names = [], []
+        done_names, partial_names, todo_names = [], [], []
         for path in files:
             masked = strip_tests(mask(path.read_text(encoding="utf-8", errors="ignore")))
             arrays = {}
@@ -501,18 +593,22 @@ def collect_gpu():
                     if state:
                         done += 1
                         done_names.append(method)
+                    elif label != "slot":
+                        # Explicitly wired to a stub forwarding to missing()/E_NOTIMPL.
+                        partial_names.append(method)
                     else:
                         todo_names.append(method)
         out.append({"name": name.removeprefix("console_"), "label": name,
-                    "done": done, "todo": total - done,
-                    "done_names": done_names, "todo_names": todo_names})
+                    "done": done, "partial": len(partial_names), "todo": total - done - len(partial_names),
+                    "done_names": done_names, "partial_names": partial_names, "todo_names": todo_names})
     merged = {}
     for group in out:
         target = merged.setdefault(group["name"], {"name": group["name"], "label": group["name"],
-                                                   "done": 0, "todo": 0, "done_names": [], "todo_names": []})
-        for key in ("done", "todo"):
+                                                   "done": 0, "partial": 0, "todo": 0,
+                                                   "done_names": [], "partial_names": [], "todo_names": []})
+        for key in ("done", "partial", "todo"):
             target[key] += group[key]
-        for key in ("done_names", "todo_names"):
+        for key in ("done_names", "partial_names", "todo_names"):
             target[key].extend(group[key])
     return summarize(list(merged.values()))
 
@@ -584,14 +680,18 @@ def tile_label(group, w, h):
     return label if (label == group["label"] or len(label) >= 3) and h > 22 else ""
 
 
+def group_total(group):
+    return group["done"] + group.get("partial", 0) + group["todo"]
+
+
 def map_groups(data):
-    return sorted((g for g in data["groups"] if g["done"] + g["todo"]), key=lambda g: -(g["done"] + g["todo"]))
+    return sorted((g for g in data["groups"] if group_total(g)), key=lambda g: -group_total(g))
 
 
 def labelled_tier(groups):
     shown = list(groups)
     while len(shown) > 1:
-        rects = squarify([g["done"] + g["todo"] for g in shown], 0, HEADER, PANEL_WIDTH, MAP_HEIGHT)
+        rects = squarify([group_total(g) for g in shown], 0, HEADER, PANEL_WIDTH, MAP_HEIGHT)
         if all(tile_label(g, w, h) for g, (x, y, w, h) in zip(shown, rects)):
             break
         shown.pop()
@@ -600,7 +700,7 @@ def labelled_tier(groups):
 
 def module_tiers(exports):
     rest, tiers = map_groups(exports), []
-    empty = [g for g in exports["groups"] if not g["done"] + g["todo"]]
+    empty = [g for g in exports["groups"] if not group_total(g)]
     while rest and len(tiers) < len(MODULE_TIERS) - 1:
         tier = labelled_tier(rest)
         tiers.append(summarize(tier + empty))
@@ -614,11 +714,32 @@ def heading(title, data, x, y):
     return text(x + 4, y + 21, f'{title}: {data["percent"]}% ({data["done"]}/{data["total"]})', 16)
 
 
+def legend(data, x, y, extra=()):
+    """Colour key for the states present in a section, right of its heading."""
+    present = [state for state in ("done", "partial", "todo") if any(g.get(state) for g in data["groups"])]
+    parts, offset = [], x
+    for state in present:
+        label = STATE_LABELS[state]
+        parts.append(rect(offset, y - 9, 10, 10, STATE_COLORS[state]))
+        parts.append(plain_text(offset + 14, y, label, 11))
+        offset += 14 + 6 * len(label) + 14
+    for color, label in extra:
+        parts.append(rect(offset, y - 9, 10, 10, color))
+        parts.append(plain_text(offset + 14, y, label, 11))
+        offset += 14 + 6 * len(label) + 14
+    return parts
+
+
 def tile(group, x, y, w, h):
-    total = group["done"] + group["todo"]
-    parts = [f'<g><title>{escape(group["name"])}: {group["done"]}/{total} ({100 * group["done"] / total:.0f}%)</title>']
-    for i, cell in enumerate(cells(total, x + 1, y + 1, w - 2, h - 2)):
-        parts.append(rect(*cell, DONE_COLOR if i < group["done"] else TODO_COLOR))
+    total = group_total(group)
+    partial = group.get("partial", 0)
+    detail = f'{group["done"]}/{total} ({100 * group["done"] / total:.0f}%)'
+    if partial:
+        detail += f', {partial} stub'
+    parts = [f'<g><title>{escape(group["name"])}: {detail}</title>']
+    states = ["done"] * group["done"] + ["partial"] * partial + ["todo"] * group["todo"]
+    for cell, state in zip(cells(total, x + 1, y + 1, w - 2, h - 2), states):
+        parts.append(rect(*cell, STATE_COLORS[state]))
     parts.append(f'<rect x="{x:.2f}" y="{y:.2f}" width="{w:.2f}" height="{h:.2f}" fill="none" stroke="{BORDER}" stroke-width="2"/>')
     label = tile_label(group, w, h)
     if label:
@@ -629,19 +750,59 @@ def tile(group, x, y, w, h):
 
 def treemap(title, data, left, top=0):
     groups = map_groups(data)
-    parts = [heading(title, data, left, top)]
-    for group, (x, y, w, h) in zip(groups, squarify([g["done"] + g["todo"] for g in groups], left, top + HEADER, PANEL_WIDTH, MAP_HEIGHT)):
+    parts = [heading(title, data, left, top), *legend(data, left + 4, top + HEADER + 11)]
+    for group, (x, y, w, h) in zip(groups, squarify([group_total(g) for g in groups], left, top + HEADER + LEGEND_HEIGHT, PANEL_WIDTH, MAP_HEIGHT)):
         parts += tile(group, x, y, w, h)
+    return parts, HEADER + LEGEND_HEIGHT + MAP_HEIGHT
+
+
+def lighten(color, amount=0.5):
+    red, green, blue = (int(color[index:index + 2], 16) for index in (1, 3, 5))
+    return "#%02x%02x%02x" % tuple(int(channel + (255 - channel) * amount)
+                                   for channel in (red, green, blue))
+
+
+def console_tile(group, used, x, y, w, h):
+    total = group_total(group)
+    names = group["done_names"] + group["partial_names"] + group["todo_names"]
+    detail = f'{group["done"]}/{total} ({100 * group["done"] / total:.0f}%)'
+    if group["partial"]:
+        detail += f', {group["partial"]} stub'
+    imported = sum((group["name"], name) in used for name in names)
+    if imported:
+        detail += f', {imported} imported by an analysed title'
+    parts = [f'<g><title>{escape(group["label"])}: {detail}</title>']
+    states = ["done"] * group["done"] + ["partial"] * group["partial"] + ["todo"] * group["todo"]
+    for cell, state, name in zip(cells(total, x + 1, y + 1, w - 2, h - 2), states, names):
+        color = lighten(STATE_COLORS[state]) if (group["name"], name) in used else STATE_COLORS[state]
+        parts.append(rect(*cell, color))
+    parts.append(f'<rect x="{x:.2f}" y="{y:.2f}" width="{w:.2f}" height="{h:.2f}" fill="none" stroke="{BORDER}" stroke-width="2"/>')
+    label = tile_label(group, w, h)
+    if label:
+        parts.append(text(x + 5, y + 16, label, 12))
+    parts.append("</g>")
     return parts
+
+
+def console_map(title, data, used, top):
+    groups = map_groups(data)
+    parts = [heading(title, data, 0, top),
+             *legend(data, 4, top + HEADER + 11,
+                     [(lighten(TODO_COLOR), "lighter = imported by an analysed title")])]
+    rects = squarify([group_total(g) for g in groups], 0, top + HEADER + LEGEND_HEIGHT,
+                     2 * PANEL_WIDTH + GAP, CONSOLE_HEIGHT) if groups else []
+    for group, (x, y, w, h) in zip(groups, rects):
+        parts += console_tile(group, used, x, y, w, h)
+    return parts, HEADER + LEGEND_HEIGHT + CONSOLE_HEIGHT
 
 
 def tile_grid(title, data, top):
     groups = sorted(map_groups(data), key=lambda g: (g["label"].lower(), g["name"]))
     width = (2 * PANEL_WIDTH + GAP) / GRID_COLUMNS
-    parts = [heading(title, data, 0, top)]
+    parts = [heading(title, data, 0, top), *legend(data, 4, top + HEADER + 11)]
     for index, group in enumerate(groups):
-        parts += tile(group, index % GRID_COLUMNS * width, top + HEADER + index // GRID_COLUMNS * GRID_ROW, width, GRID_ROW)
-    return parts, HEADER + -(-len(groups) // GRID_COLUMNS) * GRID_ROW
+        parts += tile(group, index % GRID_COLUMNS * width, top + HEADER + LEGEND_HEIGHT + index // GRID_COLUMNS * GRID_ROW, width, GRID_ROW)
+    return parts, HEADER + LEGEND_HEIGHT + -(-len(groups) // GRID_COLUMNS) * GRID_ROW
 
 
 def game_progress(width, top, x=0):
@@ -660,8 +821,8 @@ def game_progress(width, top, x=0):
     return parts, HEADER + row * len(GAMES) + 4
 
 
-def render(exports, shaders, gpu, subsystems, performance):
-    width, row = 2 * PANEL_WIDTH + GAP, HEADER + MAP_HEIGHT
+def render(exports, shaders, gpu, console, subsystems, performance):
+    width, row = 2 * PANEL_WIDTH + GAP, HEADER + LEGEND_HEIGHT + MAP_HEIGHT
     tiers = module_tiers(exports)
     bars, top = subsystem_bars(subsystems, width)
     body = [*bars]
@@ -674,20 +835,28 @@ def render(exports, shaders, gpu, subsystems, performance):
         body.append(plain_text(4, top + 24, "No HLE exports declared yet; the map appears when crates/x2x-hle lands.", 13))
         top += 44
     for index, (title, data) in enumerate(zip(MODULE_TIERS[:2], tiers[:2])):
-        body += treemap(title, data, index * (PANEL_WIDTH + GAP), top)
+        parts, _ = treemap(title, data, index * (PANEL_WIDTH + GAP), top)
+        body += parts
     top += row if tiers[:2] else 0
     if len(tiers) > 2:
         grid, height = tile_grid(MODULE_TIERS[2], tiers[2], top + 10)
         body += grid
         top += height + 10
-    body += treemap("GFX10 opcodes decoded", shaders, 0, top)
+    parts, _ = treemap("GFX10 opcodes decoded", shaders, 0, top)
+    body += parts
     games, height = game_progress(PANEL_WIDTH, top, PANEL_WIDTH + GAP)
     body += games
     top += max(row, height)
-    body += treemap("D3D12.X methods", gpu, 0, top)
+    parts, _ = treemap("D3D12.X methods", gpu, 0, top)
+    body += parts
     if not any(map_groups(gpu)):
-        body.append(plain_text(4, top + HEADER + 24, "No D3D12.X vtables yet; the map appears when crates/x2x-gpu lands.", 13))
-    height = top + row
+        body.append(plain_text(4, top + HEADER + LEGEND_HEIGHT + 24, "No D3D12.X vtables yet; the map appears when crates/x2x-gpu lands.", 13))
+    top += row
+    used, _ = console_title_usage()
+    parts, height = console_map("Xbox console libraries", console, used, top + 10)
+    body += parts
+    top += height + 10
+    height = top
     return "\n".join([f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}">',
                       rect(0, 0, width, height, BORDER, 0), *body, "</svg>"])
 
@@ -706,15 +875,17 @@ def badge(label, data, value=None, color=None):
 
 def table(title, column, data):
     rows = [f"<h2>{title}</h2>", "<table>",
-            f"<tr><th>{column}</th><th>Implemented</th><th>Total</th><th>%</th></tr>"]
+            f"<tr><th>{column}</th><th>Implemented</th><th>Stubs</th><th>Total</th><th>%</th></tr>"]
     for group in sorted(data["groups"], key=lambda g: g["name"].lower()):
-        total = group["done"] + group["todo"]
+        total = group_total(group)
         if not total:
-            rows.append(f'<tr><td>{escape(group["name"])}</td><td colspan="3">None</td></tr>')
+            rows.append(f'<tr><td>{escape(group["name"])}</td><td colspan="4">None</td></tr>')
             continue
         percent = f'{100 * group["done"] / total:.0f}%'
-        rows.append(f'<tr><td>{escape(group["name"])}</td><td>{group["done"]}</td><td>{total}</td><td>{percent}</td></tr>')
-    rows.append(f'<tr><th>Total</th><th>{data["done"]}</th><th>{data["total"]}</th><th>{data["percent"]}%</th></tr>')
+        rows.append(f'<tr><td>{escape(group["name"])}</td><td>{group["done"]}</td>'
+                    f'<td>{group.get("partial", 0)}</td><td>{total}</td><td>{percent}</td></tr>')
+    rows.append(f'<tr><th>Total</th><th>{data["done"]}</th><th>{data["partial"]}</th>'
+                f'<th>{data["total"]}</th><th>{data["percent"]}%</th></tr>')
     rows.append("</table>")
     return "\n".join(rows)
 
@@ -878,9 +1049,10 @@ def performance_details(history):
     return "\n".join([*parts, "</section>"])
 
 
-def page(exports, shaders, gpu, subsystems, performance):
+def page(exports, shaders, gpu, console, subsystems, performance):
     missing = sorted(name for group in shaders["groups"] for name in group["todo_names"])
     ref = escape(os.environ.get("X2X_PROGRESS_REF", "main"))
+    analysed = ", ".join(console_title_usage()[1])
     return "\n".join([
         '<!DOCTYPE html>',
         '<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
@@ -891,6 +1063,8 @@ def page(exports, shaders, gpu, subsystems, performance):
         '</head><body>',
         '<h1>xbox2xbox progress</h1>',
         '<img src="progress.svg" alt="progress map">',
+        '<p>Each treemap square is one item: green when implemented, amber when it exists only as a stub, '
+        'grey when not present. A colour key under each heading lists the states in that section.</p>',
         f'<p>Generated by <a href="{SOURCE}/tools/progress.py">tools/progress.py</a> for <code>{ref}</code> '
         'after relevant pushes, daily, and when the Pages workflow is run manually. '
         'Raw numbers: <a href="progress.json">progress.json</a>. <a href="history.html">Progress history</a> (one point per day).</p>',
@@ -918,11 +1092,21 @@ def page(exports, shaders, gpu, subsystems, performance):
         f'<a href="{SOURCE}/crates/x2x-gpu/src">crates/x2x-gpu/src</a> is wired to a real function '
         '(<code>f[slot] = ...</code>); the base object methods count too. A slot left unwired logs and fails, so it '
         'counts as not implemented. Wired does not mean the method is correct or complete.</p>',
+        table("Xbox console libraries", "Library", console),
+        f'<p>The total is the console-only export-name surface of the console OS DLLs analysed by '
+        f'<a href="https://github.com/omonkeyz/xbox-emulator/blob/a618736df799d21d9a565d08893355fc3c96fdf5/tools/progress/data/console_exports.json">'
+        f'omonkeyz/xbox-emulator</a> (GPL-3.0): every export a same-named PC System32 DLL lacks, across '
+        f'{len(console["groups"])} libraries. The dataset holds names only and is reproduced byte-for-byte in '
+        f'<a href="{SOURCE}/tools/progress/data">tools/progress/data</a>, with the owner-approved policy exception. '
+        f'An export counts as implemented when our HLE implements an export of that exact name; a stub body is amber. '
+        f'A cell is lighter when one of the analysed titles ({escape(analysed)}) imports it, so the light cells show '
+        'where the platform is actually exercised; the shading never changes the count.</p>',
         '</body></html>',
     ]) + "\n"
 
 
 SITE_REPORTS = ("progress.json", "badge-exports.svg", "badge-shaders.svg", "badge-gpu.svg",
+                "badge-console.svg", "badge-parity.svg", "badge-titles.svg",
                 "progress.svg", "progress.html", "index.html")
 
 
@@ -942,21 +1126,39 @@ def require_distinct_reports(output):
             raise ValueError(f"generated reports in {output} alias each other")
 
 
-def site_data(exports, shaders, gpu):
-    return {"exports": exports, "shaders": shaders, "gpu": gpu}
+def site_data(exports, shaders, gpu, console):
+    return {"exports": exports, "shaders": shaders, "gpu": gpu, "console": console}
 
 
-def write_site(output, exports, shaders, gpu, root):
+def parity_metric(subsystems):
+    done = sum(evidence is not None for _, tasks, _ in subsystems for _, evidence in tasks)
+    total = sum(len(tasks) for _, tasks, _ in subsystems)
+    return {"done": done, "total": total, "percent": round(100 * done / total, 2) if total else 0}
+
+
+def titles_metric(games):
+    running = sum(percent > 0 for _, percent in games)
+    return {"done": running, "total": len(games), "percent": round(100 * running / len(games), 2) if games else 0}
+
+
+def write_site(output, exports, shaders, gpu, console, root):
     performance = load_performance(root)
     output.mkdir(parents=True, exist_ok=True)
     require_distinct_reports(output)
-    (output / "progress.json").write_text(json.dumps(site_data(exports, shaders, gpu), indent=2), encoding="utf-8")
+    (output / "progress.json").write_text(json.dumps(site_data(exports, shaders, gpu, console), indent=2), encoding="utf-8")
     (output / "badge-exports.svg").write_text(badge("HLE exports*", exports), encoding="utf-8")
     (output / "badge-shaders.svg").write_text(badge("GFX10 decoded", shaders), encoding="utf-8")
     (output / "badge-gpu.svg").write_text(badge("D3D12.X methods", gpu), encoding="utf-8")
+    (output / "badge-console.svg").write_text(badge("console exports", console), encoding="utf-8")
     subsystems = list(subsystem_tasks(root))
-    (output / "progress.svg").write_text(render(exports, shaders, gpu, subsystems, performance) + "\n", encoding="utf-8")
-    (output / "progress.html").write_text(page(exports, shaders, gpu, subsystems, performance), encoding="utf-8")
+    parity = parity_metric(subsystems)
+    (output / "badge-parity.svg").write_text(
+        badge("parity items", parity, f'{parity["done"]}/{parity["total"]}'), encoding="utf-8")
+    titles = titles_metric(GAMES)
+    (output / "badge-titles.svg").write_text(
+        badge("titles running", titles, f'{titles["done"]}/{titles["total"]}'), encoding="utf-8")
+    (output / "progress.svg").write_text(render(exports, shaders, gpu, console, subsystems, performance) + "\n", encoding="utf-8")
+    (output / "progress.html").write_text(page(exports, shaders, gpu, console, subsystems, performance), encoding="utf-8")
     (output / "index.html").write_text(
         '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
         '<meta http-equiv="refresh" content="0; url=progress.html"><title>xbox2xbox</title></head>'
@@ -993,7 +1195,8 @@ def small_delta(delta):
 
 def compare(title, column, unit, base, head):
     base_done, head_done = names(base, "done"), names(head, "done")
-    base_all, head_all = base_done | names(base, "todo"), head_done | names(head, "todo")
+    base_all = base_done | names(base, "partial") | names(base, "todo")
+    head_all = head_done | names(head, "partial") | names(head, "todo")
     implemented, declared = head_done - base_done, head_all - base_all - head_done
     regressed, removed = base_done & (head_all - head_done), base_all - head_all
     if not (implemented or declared or regressed or removed):
@@ -1017,7 +1220,7 @@ def compare(title, column, unit, base, head):
 def module_progress(group):
     if group is None:
         return "Not present", None
-    total = group["done"] + group["todo"]
+    total = group_total(group)
     if not total:
         return "No exports", None
     percent = 100 * group["done"] / total
@@ -1032,7 +1235,7 @@ def percent_change(old_percent, new_percent):
 
 def module_report(base, head):
     before, after = ({group["name"]: group for group in data["groups"]} for data in (base, head))
-    fields = ("done", "todo", "done_names", "todo_names")
+    fields = ("done", "partial", "todo", "done_names", "partial_names", "todo_names")
     rows = []
     for name in sorted(before.keys() | after.keys(), key=str.casefold):
         old, new = before.get(name), after.get(name)
@@ -1042,8 +1245,8 @@ def module_report(base, head):
         new_text, new_percent = module_progress(new)
         delta = percent_change(old_percent, new_percent)
         if delta == "+0.00%":
-            exact = exact_delta({"done": old["done"], "total": old["done"] + old["todo"]},
-                                {"done": new["done"], "total": new["done"] + new["todo"]})
+            exact = exact_delta({"done": old["done"], "total": group_total(old)},
+                                {"done": new["done"], "total": group_total(new)})
             if exact:
                 delta = f"{small_delta(exact)}%"
         rows.append(f"| {name} | {old_text} | {new_text} | {delta} |")
@@ -1061,26 +1264,29 @@ def report(base, head):
     lines += module_report(base["exports"], head["exports"])
     lines += compare("GFX10 opcodes decoded", "Encoding", "opcodes", base["shaders"], head["shaders"])
     lines += compare("D3D12.X methods", "Module", "methods", base["gpu"], head["gpu"])
+    if "console" in base and "console" in head:
+        lines += compare("Xbox console libraries", "Library", "exports", base["console"], head["console"])
     return "\n".join(lines)
 
 
 def validate_metric(data, label, with_extra=False):
     if not isinstance(data, dict):
         raise ValueError(f"{label} must be an object")
-    required = {"done", "total", "percent", "groups"}
+    required = {"done", "partial", "total", "percent", "groups"}
     allowed = required | {"extra"} if with_extra else required
     if not required <= data.keys() <= allowed:
         raise ValueError(f"{label} has unexpected fields")
-    done, total, percent = data["done"], data["total"], data["percent"]
-    if type(done) is not int or type(total) is not int or not 0 <= done <= total:
+    done, partial, total, percent = data["done"], data["partial"], data["total"], data["percent"]
+    if any(type(value) is not int for value in (done, partial, total)) or not 0 <= done + partial <= total:
         raise ValueError(f"{label} has invalid counts")
     if type(percent) not in (int, float) or percent != (round(100 * done / total, 2) if total else 0):
         raise ValueError(f"{label} percent does not match its counts")
     if not isinstance(data["groups"], list):
         raise ValueError(f"{label} groups must be a list")
-    seen, group_done, group_total = set(), 0, 0
+    seen, group_done, group_partial, group_total = set(), 0, 0, 0
     for group in data["groups"]:
-        if not isinstance(group, dict) or group.keys() != {"name", "label", "done", "todo", "done_names", "todo_names"}:
+        if not isinstance(group, dict) or group.keys() != {"name", "label", "done", "partial", "todo",
+                                                          "done_names", "partial_names", "todo_names"}:
             raise ValueError(f"{label} has a malformed group")
         name = group["name"]
         if not isinstance(name, str) or not name or name in seen:
@@ -1088,27 +1294,31 @@ def validate_metric(data, label, with_extra=False):
         seen.add(name)
         if not isinstance(group["label"], str):
             raise ValueError(f"{label} group {name} has a non-string label")
-        gdone, gtodo = group["done"], group["todo"]
-        if type(gdone) is not int or type(gtodo) is not int or gdone < 0 or gtodo < 0:
+        gdone, gpartial, gtodo = group["done"], group["partial"], group["todo"]
+        if any(type(value) is not int or value < 0 for value in (gdone, gpartial, gtodo)):
             raise ValueError(f"{label} group {name} has invalid counts")
-        for state, count in (("done", gdone), ("todo", gtodo)):
+        for state, count in (("done", gdone), ("partial", gpartial), ("todo", gtodo)):
             value = group[f"{state}_names"]
             if not isinstance(value, list) or len(value) != count or any(not isinstance(n, str) for n in value):
                 raise ValueError(f"{label} group {name} {state}_names does not match its count")
         group_done += gdone
-        group_total += gdone + gtodo
-    if (group_done, group_total) != (done, total):
+        group_partial += gpartial
+        group_total += gdone + gpartial + gtodo
+    if (group_done, group_partial, group_total) != (done, partial, total):
         raise ValueError(f"{label} groups do not sum to its totals")
     if with_extra and (not isinstance(data["extra"], list) or any(not isinstance(n, str) for n in data["extra"])):
         raise ValueError(f"{label} extra must be a list of names")
 
 
 def validate_snapshot(snapshot):
-    if not isinstance(snapshot, dict) or snapshot.keys() != {"exports", "shaders", "gpu"}:
-        raise ValueError("snapshot must hold exactly exports, shaders and gpu")
+    if (not isinstance(snapshot, dict)
+            or not {"exports", "shaders", "gpu"} <= snapshot.keys() <= {"exports", "shaders", "gpu", "console"}):
+        raise ValueError("snapshot must hold exports, shaders and gpu (console optional)")
     validate_metric(snapshot["exports"], "exports")
     validate_metric(snapshot["shaders"], "shaders", with_extra=True)
     validate_metric(snapshot["gpu"], "gpu")
+    if "console" in snapshot:
+        validate_metric(snapshot["console"], "console")
 
 
 def main(argv=None):
@@ -1156,6 +1366,7 @@ def main(argv=None):
             exports = against_surface(collect_exports(), load_surface(HLE_SURFACE))
             shaders = collect_shaders()
             gpu = against_surface(collect_gpu(), load_surface(GPU_SURFACE))
+            console = collect_console(*export_state_names(exports))
         except OSError as error:
             parser.error(f"{args.root or ROOT} is not a source tree: {error.filename}: {error.strerror}")
         except ValueError as error:
@@ -1166,17 +1377,18 @@ def main(argv=None):
             parser.error(str(error))
         if args.output:
             try:
-                write_site(args.output, exports, shaders, gpu, args.root or ROOT)
+                write_site(args.output, exports, shaders, gpu, console, args.root or ROOT)
             except ValueError as error:
                 parser.error(str(error))
             except OSError as error:
                 parser.error(f"{args.output}: {error.strerror or error}")
         if args.json:
-            print(json.dumps(site_data(exports, shaders, gpu), indent=2))
+            print(json.dumps(site_data(exports, shaders, gpu, console), indent=2))
         else:
             print(f'exports {exports["done"]}/{exports["total"]} ({exports["percent"]}%)')
             print(f'GFX10 opcodes decoded {shaders["done"]}/{shaders["total"]} ({shaders["percent"]}%)')
             print(f'D3D12.X methods {gpu["done"]}/{gpu["total"]} ({gpu["percent"]}%)')
+            print(f'Xbox console libraries {console["done"]}/{console["total"]} ({console["percent"]}%)')
         return 0
     finally:
         HLE, OPCODES, GPU = previous
