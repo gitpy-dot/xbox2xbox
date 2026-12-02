@@ -17,12 +17,52 @@ mod executable_probe {
         fn GetCurrentThreadStackLimits(low: *mut usize, high: *mut usize);
     }
 
-    // The MSVC linker recognizes this section name directly. GNU needs an
+    // The MSVC linker recognizes these section names directly. GNU needs an
     // assembler-declared TLS section; Rust's link_section does not set SHF_TLS.
     #[cfg(all(windows, not(target_env = "gnu")))]
     #[used]
     #[unsafe(link_section = ".tls$AAA")]
-    static mut TLS_SENTINEL: u8 = 0;
+    static TLS_START: u8 = 0;
+
+    // One past the template: .tls$ZZZ sorts after every .tls$AAA payload.
+    #[cfg(all(windows, not(target_env = "gnu")))]
+    #[used]
+    #[unsafe(link_section = ".tls$ZZZ")]
+    static TLS_END: u8 = 0;
+
+    // Without the CRT's tlssup.obj the linker emits no TLS directory, so the
+    // image declares its own, exactly like the GNU fixture's C source does.
+    #[cfg(all(windows, not(target_env = "gnu")))]
+    #[used]
+    static TLS_CALLBACKS: [usize; 1] = [0];
+
+    #[cfg(all(windows, not(target_env = "gnu")))]
+    #[repr(C)]
+    struct TlsDirectory64 {
+        start: *const u8,
+        end: *const u8,
+        index: *const u32,
+        callbacks: *const usize,
+        zero_fill: u32,
+        characteristics: u32,
+    }
+
+    // SAFETY: the raw pointers name this image's own statics; only the Windows
+    // loader writes through the index pointer, after the image is mapped.
+    #[cfg(all(windows, not(target_env = "gnu")))]
+    unsafe impl Sync for TlsDirectory64 {}
+
+    #[cfg(all(windows, not(target_env = "gnu")))]
+    #[used]
+    #[unsafe(export_name = "_tls_used")]
+    static TLS_DIRECTORY: TlsDirectory64 = TlsDirectory64 {
+        start: &raw const TLS_START,
+        end: &raw const TLS_END,
+        index: &raw const TLS_INDEX,
+        callbacks: TLS_CALLBACKS.as_ptr(),
+        zero_fill: 0,
+        characteristics: 0,
+    };
 
     #[cfg(all(windows, target_env = "gnu"))]
     core::arch::global_asm!(
@@ -32,8 +72,7 @@ mod executable_probe {
         ".byte 0",
     );
 
-    /// MSVC's TLS support object supplies its own index.
-    #[cfg(target_env = "gnu")]
+    /// The loader redirects this image's TLS index after mapping.
     #[used]
     #[unsafe(export_name = "_tls_index")]
     static mut TLS_INDEX: u32 = 0;
@@ -98,6 +137,68 @@ core::arch::global_asm!(
     "xor eax, eax",
     "ret",
 );
+
+// Modern msvcrt.lib no longer provides these, and the no-CRT link
+// (/NODEFAULTLIB) pulls in core objects that reference them. Volatile byte
+// loops keep LLVM from recognizing the idiom and emitting a recursive call.
+#[cfg(all(windows, not(target_env = "gnu")))]
+mod crt_substitutes {
+    #![allow(non_snake_case)]
+
+    use core::ffi::{c_int, c_void};
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn memcpy(dst: *mut c_void, src: *const c_void, n: usize) -> *mut c_void {
+        let (dst, src) = (dst as *mut u8, src as *const u8);
+        // SAFETY: the caller guarantees n bytes of valid, non-overlapping memory.
+        unsafe {
+            for i in 0..n {
+                dst.add(i).write_volatile(src.add(i).read_volatile());
+            }
+        }
+        dst as *mut c_void
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn memset(dst: *mut c_void, value: c_int, n: usize) -> *mut c_void {
+        let dst = dst as *mut u8;
+        // SAFETY: the caller guarantees n bytes of valid writable memory.
+        unsafe {
+            for i in 0..n {
+                dst.add(i).write_volatile(value as u8);
+            }
+        }
+        dst as *mut c_void
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn memcmp(a: *const c_void, b: *const c_void, n: usize) -> c_int {
+        let (a, b) = (a as *const u8, b as *const u8);
+        // SAFETY: the caller guarantees n bytes of valid readable memory.
+        unsafe {
+            for i in 0..n {
+                let (x, y) = (a.add(i).read_volatile(), b.add(i).read_volatile());
+                if x != y {
+                    return i32::from(x) - i32::from(y);
+                }
+            }
+        }
+        0
+    }
+
+    // Referenced only by unwind tables; panic=abort means it is never called.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn __CxxFrameHandler3() -> ! {
+        loop {
+            core::hint::spin_loop();
+        }
+    }
+
+    // MSVC's float-usage marker; the CRT normally defines it.
+    #[unsafe(no_mangle)]
+    #[used]
+    pub static _fltused: u32 = 0x9875;
+}
 
 #[cfg(windows)]
 #[panic_handler]

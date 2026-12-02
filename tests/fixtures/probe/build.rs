@@ -17,8 +17,9 @@ fn main() {
 
             // The executable is a no-std PE with our own entry point, so loading
             // it as a DLL and calling that entry cannot make the host CRT exit.
-            // Pull in the SDK/CRT TLS directory for our static TLS section.
-            println!("cargo:rustc-link-arg-bin=probe-exe=/INCLUDE:_tls_used");
+            // Modern msvcrt.lib no longer carries memcpy/__CxxFrameHandler3, so
+            // the image supplies its own (see main.rs) and links no CRT at all.
+            println!("cargo:rustc-link-arg-bin=probe-exe=/NODEFAULTLIB");
             println!("cargo:rustc-link-arg-bin=probe-exe=/SUBSYSTEM:CONSOLE");
             println!("cargo:rustc-link-arg-bin=probe-exe=/ENTRY:probe_entry");
             println!("cargo:rustc-link-arg-bin=probe-exe=/STACK:8388608");
