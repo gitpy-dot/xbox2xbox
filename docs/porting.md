@@ -128,6 +128,24 @@ packing small buffers into placed-resource heaps, and reclaiming texture
 blocks. The [roadmap](roadmap.md#как-использовать-victory-xmem) records the
 reviewed revision, source files and Windows acceptance criteria.
 
+## Memory telemetry — 2026-12-02
+
+`x2x-gpu/src/memory_telemetry.rs` implements roadmap §Память и стриминг
+item 1. Each host device owns an `Arc<MemoryTelemetry>` ledger. Allocation
+sites charge and release bytes in `Drop`: explicit heaps as `heaps`, placed
+resources as `placed_in_heaps`, committed resources as `committed`, and
+upload/readback/GPU-upload commits as `staging`. `shadow` and
+`pending_release` are reserved for the shadow-copy and deferred-release
+paths and stay at zero until those producers land. A probe line (`target:
+x2x::memory`) prints per-category `bytes/peak`, per-queue retained bytes,
+the live DXGI budget (`local=usage/budget non_local=…`) and the process
+commit (`PagefileUsage` against the system commit ceiling), so a peak can
+be attributed to the category that grew and the queue that held memory.
+One probe logs at device creation; `X2X_MEMORY_TELEMETRY=<seconds>` adds
+probes at command-list submissions no more often than the cadence. The
+per-queue retention counters are wired into submission but have no
+producers yet — upload and shadow paths will fill them as they land.
+
 ## Imported implementation provenance
 
 The PE32+ image, layout and COFF import-library readers in `x2x-pe`

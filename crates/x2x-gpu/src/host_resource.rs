@@ -34,7 +34,10 @@ use windows::Win32::Graphics::Direct3D12::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_UNKNOWN;
 use windows::core::Interface;
 
+use std::sync::Arc;
+
 use crate::host::{HostDevice, HostError, HostResult};
+use crate::memory_telemetry::{MemoryCategory, MemoryTelemetry};
 
 const KNOWN_HEAP_FLAGS: i32 = D3D12_HEAP_FLAG_SHARED.0
     | D3D12_HEAP_FLAG_DENY_BUFFERS.0
@@ -79,6 +82,7 @@ pub struct HostHeap {
     device: ID3D12Device,
     heap: ID3D12Heap,
     desc: D3D12_HEAP_DESC,
+    telemetry: Arc<MemoryTelemetry>,
 }
 
 impl HostHeap {
@@ -89,10 +93,15 @@ impl HostHeap {
         // synchronous creation call; `heap` is our optional COM output.
         unsafe { device.raw().CreateHeap(&desc, &mut heap)? };
         let heap = heap.ok_or_else(windows::core::Error::empty)?;
+        let telemetry = device.telemetry().clone();
+        telemetry
+            .ledger
+            .charge(MemoryCategory::Heaps, desc.SizeInBytes);
         Ok(Self {
             device: device.raw().clone(),
             heap,
             desc,
+            telemetry,
         })
     }
 
@@ -114,6 +123,14 @@ impl HostHeap {
     }
 }
 
+impl Drop for HostHeap {
+    fn drop(&mut self) {
+        self.telemetry
+            .ledger
+            .release(MemoryCategory::Heaps, self.desc.SizeInBytes);
+    }
+}
+
 /// An owned host buffer or texture resource.
 pub struct HostResource {
     device: ID3D12Device,
@@ -121,6 +138,8 @@ pub struct HostResource {
     _heap: Option<ID3D12Heap>,
     desc: D3D12_RESOURCE_DESC,
     origin: ResourceOrigin,
+    telemetry: Arc<MemoryTelemetry>,
+    charged: (MemoryCategory, u64),
 }
 
 impl HostResource {
@@ -145,6 +164,21 @@ impl HostResource {
         )?;
         validate_initial_state(properties.Type, initial_state)?;
         validate_clear_value(desc, clear_value)?;
+        // SAFETY: the explicit device is live and the one-element descriptor
+        // slice remains valid for the synchronous allocation query.
+        let allocation = unsafe {
+            device
+                .raw()
+                .GetResourceAllocationInfo(properties.VisibleNodeMask, &[desc])
+        };
+        let category = if matches!(
+            properties.Type,
+            D3D12_HEAP_TYPE_UPLOAD | D3D12_HEAP_TYPE_READBACK | D3D12_HEAP_TYPE_GPU_UPLOAD
+        ) {
+            MemoryCategory::Staging
+        } else {
+            MemoryCategory::Committed
+        };
         let mut resource = None;
         // SAFETY: the explicit device is live, all input structs remain valid
         // for the synchronous call, and `resource` is our COM output pointer.
@@ -161,12 +195,16 @@ impl HostResource {
             )?;
         }
         let resource = resource.ok_or_else(windows::core::Error::empty)?;
+        let telemetry = device.telemetry().clone();
+        telemetry.ledger.charge(category, allocation.SizeInBytes);
         Ok(Self {
             device: device.raw().clone(),
             resource,
             _heap: None,
             desc,
             origin: ResourceOrigin::Committed,
+            telemetry,
+            charged: (category, allocation.SizeInBytes),
         })
     }
 
@@ -212,12 +250,18 @@ impl HostResource {
             )?;
         }
         let resource = resource.ok_or_else(windows::core::Error::empty)?;
+        let telemetry = device.telemetry().clone();
+        telemetry
+            .ledger
+            .charge(MemoryCategory::PlacedInHeaps, allocation.SizeInBytes);
         Ok(Self {
             device: device.raw().clone(),
             resource,
             _heap: Some(heap.heap.clone()),
             desc,
             origin: ResourceOrigin::Placed { heap_offset },
+            telemetry,
+            charged: (MemoryCategory::PlacedInHeaps, allocation.SizeInBytes),
         })
     }
 
@@ -259,6 +303,14 @@ impl HostResource {
     /// Returns whether both resources were created by the same device.
     pub(crate) fn is_same_device(&self, other: &Self) -> bool {
         self.device.as_raw() == other.device.as_raw()
+    }
+}
+
+impl Drop for HostResource {
+    fn drop(&mut self) {
+        self.telemetry
+            .ledger
+            .release(self.charged.0, self.charged.1);
     }
 }
 

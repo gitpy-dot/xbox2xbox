@@ -2,6 +2,8 @@
 
 #![cfg(windows)]
 
+use std::sync::Arc;
+
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_COMMAND_LIST_TYPE, D3D12_COMMAND_QUEUE_DESC, ID3D12CommandList, ID3D12CommandQueue,
     ID3D12Device,
@@ -10,18 +12,23 @@ use windows::Win32::Graphics::Direct3D12::{
 use crate::fence::HostFence;
 use crate::host::{HostError, HostResult};
 use crate::list::HostCommandList;
+use crate::memory_telemetry::{BudgetQuery, MemoryTelemetry, QueueKind};
 
 /// A live host D3D12 command queue.
 pub struct HostQueue {
     device: ID3D12Device,
     list_type: D3D12_COMMAND_LIST_TYPE,
     queue: ID3D12CommandQueue,
+    telemetry: Arc<MemoryTelemetry>,
+    budget: BudgetQuery,
 }
 
 impl HostQueue {
     pub(crate) fn new(
         device: &ID3D12Device,
         list_type: D3D12_COMMAND_LIST_TYPE,
+        telemetry: Arc<MemoryTelemetry>,
+        budget: BudgetQuery,
     ) -> HostResult<Self> {
         let description = D3D12_COMMAND_QUEUE_DESC {
             Type: list_type,
@@ -34,6 +41,8 @@ impl HostQueue {
             device: device.clone(),
             list_type,
             queue,
+            telemetry,
+            budget,
         })
     }
 
@@ -91,6 +100,9 @@ impl HostQueue {
                 return Err(error);
             }
         }
+        let kind = QueueKind::from_list_type(self.list_type);
+        self.telemetry
+            .log_probe_if_due(&format!("submit {}", kind.name()), || (self.budget)());
         Ok(())
     }
 

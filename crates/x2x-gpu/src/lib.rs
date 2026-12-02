@@ -47,6 +47,7 @@ pub mod dxgi;
 pub mod error;
 pub(crate) mod frame;
 pub mod indirect;
+pub mod memory_telemetry;
 pub mod object;
 pub mod pipeline;
 pub mod port;

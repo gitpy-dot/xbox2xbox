@@ -5,6 +5,7 @@
 
 #![cfg(windows)]
 
+use std::sync::Arc;
 use thiserror::Error;
 use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
 use windows::Win32::Graphics::Direct3D12::{
@@ -23,6 +24,7 @@ use crate::host_descriptor::HostDescriptorHeap;
 use crate::host_pipeline::HostPipelineState;
 use crate::host_resource::{HostHeap, HostResource};
 use crate::host_root::HostRootSignature;
+use crate::memory_telemetry::{BudgetQuery, MemoryTelemetry};
 use crate::{GpuError, fence::HostFence, list::HostCommandList, queue::HostQueue};
 
 /// Errors produced while creating or using host D3D12 objects.
@@ -96,6 +98,7 @@ pub struct HostDevice {
     device: ID3D12Device,
     adapter: AdapterInfo,
     dxgi_adapter: IDXGIAdapter1,
+    telemetry: Arc<MemoryTelemetry>,
 }
 
 impl HostDevice {
@@ -137,6 +140,7 @@ impl HostDevice {
             device,
             adapter: selected.info,
             dxgi_adapter: selected.object,
+            telemetry: Arc::new(MemoryTelemetry::from_env()),
         };
         match host.video_memory_budget(0) {
             Ok(budget) => tracing::info!(
@@ -144,10 +148,13 @@ impl HostDevice {
                 local_usage_bytes = budget.local.usage_bytes,
                 non_local_budget_bytes = budget.non_local.budget_bytes,
                 non_local_usage_bytes = budget.non_local.usage_bytes,
+                telemetry = host.telemetry.cadence().is_some(),
                 "initial host video memory budget"
             ),
             Err(error) => tracing::debug!(%error, "host video memory budget unavailable"),
         }
+        host.telemetry
+            .log_probe("device created", || host.video_memory_budget(0).ok());
         Ok(host)
     }
 
@@ -155,6 +162,42 @@ impl HostDevice {
     #[must_use]
     pub fn adapter(&self) -> &AdapterInfo {
         &self.adapter
+    }
+
+    /// Returns the shared per-category memory ledger for this device.
+    #[must_use]
+    pub fn telemetry(&self) -> &Arc<MemoryTelemetry> {
+        &self.telemetry
+    }
+
+    /// Returns a device-independent DXGI budget provider for telemetry probes.
+    pub(crate) fn budget_query(&self) -> BudgetQuery {
+        let adapter = self.dxgi_adapter.cast::<IDXGIAdapter3>().ok();
+        Box::new(move || {
+            let adapter = adapter.as_ref()?;
+            let mut local = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+            let mut non_local = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+            // SAFETY: the adapter is live and both output pointers refer to
+            // valid writable DXGI structures.
+            unsafe {
+                adapter
+                    .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut local)
+                    .ok()?;
+                adapter
+                    .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &mut non_local)
+                    .ok()?;
+            }
+            Some(VideoMemoryBudget {
+                local: VideoMemorySegment {
+                    budget_bytes: local.Budget,
+                    usage_bytes: local.CurrentUsage,
+                },
+                non_local: VideoMemorySegment {
+                    budget_bytes: non_local.Budget,
+                    usage_bytes: non_local.CurrentUsage,
+                },
+            })
+        })
     }
 
     /// Queries the selected adapter for the process's current local and
@@ -280,7 +323,12 @@ impl HostDevice {
 
     /// Creates a command queue of the requested D3D12 type.
     pub fn create_queue(&self, list_type: D3D12_COMMAND_LIST_TYPE) -> HostResult<HostQueue> {
-        HostQueue::new(self.raw(), list_type)
+        HostQueue::new(
+            self.raw(),
+            list_type,
+            self.telemetry.clone(),
+            self.budget_query(),
+        )
     }
 
     /// Creates a fence that starts at `initial_value`.
