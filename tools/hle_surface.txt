@@ -62,6 +62,7 @@ files fopen
 files fopen_s
 files fread
 files remove
+gameinput GameInputCreate
 kernel DisableThreadLibraryCalls
 kernel FreeLibrary
 kernel GetModuleFileNameA

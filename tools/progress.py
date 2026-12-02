@@ -97,10 +97,10 @@ STATE_LABELS = {"done": "implemented", "partial": "stub", "todo": "not implement
 # in the measured branch, which Pages can link to without running it.
 SUBSYSTEMS = (
     ("Input", (
-        ("Read XInput buttons, sticks and triggers through GameInput",),
-        ("Report controller disconnection and restore readings after reconnect",),
-        ("Use the keyboard as a fallback gamepad",),
-        ("Drive the controller's standard vibration motors",),
+        ("Read XInput buttons, sticks and triggers through GameInput", "x2x-hle/src/modules/gameinput.rs", "host_pads_convert_to_console_pads"),
+        ("Report controller disconnection and restore readings after reconnect", "x2x-hle/src/modules/gameinput.rs", "pads_connect_report_and_disconnect"),
+        ("Use the keyboard as a fallback gamepad", "x2x-hle/src/modules/gameinput.rs", "keys_feed_the_keyboard_and_the_stand_in_pad"),
+        ("Drive the controller's standard vibration motors", "x2x-hle/src/modules/gameinput.rs", "devices_are_found_by_id_and_rumble_reaches_the_host"),
     ), ("Drive each trigger's vibration motor independently",)),
     ("Audio", (
         ("Decode a synthetic XMA2 frame into PCM", "x2x-formats/src/xma.rs", "noise_frames_decode_to_a_frame_of_samples"),

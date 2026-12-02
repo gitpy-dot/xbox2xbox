@@ -14,6 +14,7 @@ pub mod dstorage;
 pub mod fidelityfx;
 #[cfg(windows)]
 pub mod files;
+pub mod gameinput;
 pub mod kernel;
 #[cfg(windows)]
 pub mod lifecycle;
@@ -50,6 +51,7 @@ pub(crate) fn all() -> Vec<HleModule> {
         d3d12x::module(),
         dsp::module(),
         dstorage::module(),
+        gameinput::module(),
         xg::module(),
         // `speech` is a QueryApiImpl provider, not a direct-export DLL.
     ];

@@ -33,6 +33,28 @@ The layer is general: everything except the title-specific crate is platform cod
 that must work with any Xbox Series title. Development is currently driven by one
 title, but no platform fix may special-case it.
 
+## Input
+
+On Windows, the default virtual Xbox controller combines the keyboard and up to
+four XInput controllers under one device ID. Set `X2X_ONE_PAD=0` to expose
+the four controller slots separately and use the virtual pad only while no
+controller is connected. Physical keyboard input requires a focused window
+owned by x2x.
+
+| Keyboard | Controller |
+|---|---|
+| Enter / Backspace / X / Y | A / B / X / Y |
+| Esc / Tab | Menu / View |
+| Arrow keys | D-pad |
+| WASD / IJKL | Left / right stick |
+| Q / E | Left / right shoulder |
+| F / H | Left / right stick click |
+| Z / C | Left / right trigger |
+
+GameInput supplies keyboard and controller readings, device connection callbacks
+and two-motor vibration through XInput. Physical controller and title acceptance
+are pending.
+
 ## Status
 
 **Platform foundations are implemented and CPU-tested; the project is not yet
