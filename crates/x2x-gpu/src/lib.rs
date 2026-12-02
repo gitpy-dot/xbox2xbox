@@ -29,6 +29,7 @@
 //! `victory-gpu` under GPL-3.0-or-later. Original authorship and provenance are
 //! retained in the corresponding modules; synthetic tests use no game data.
 
+pub mod budget_gate;
 pub mod cache;
 pub mod command_memory;
 pub mod console;

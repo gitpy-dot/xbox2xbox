@@ -146,6 +146,25 @@ probes at command-list submissions no more often than the cadence. The
 per-queue retention counters are wired into submission but have no
 producers yet — upload and shadow paths will fill them as they land.
 
+## Background-work throttle — 2026-12-02
+
+`x2x-gpu/src/budget_gate.rs` implements roadmap §Память и стриминг item 2
+as CPU-only state, modeled on VIctory-xmem's `victory-gpu/src/residency.rs`
+(reviewed revision `d04424865976b18bc0eab85f376e8fef1fe71218`, author
+lobomfz — read as a behavioral reference; the code here is our own):
+`Throttle` reserves bytes for mandatory work, pauses background work below
+a threshold, resumes only above a hysteresis margin, and after an
+allocation refusal holds retries for a 500 ms window with the request back
+at the queue front. Uploads are never dropped; speculative prefetches are
+rejected once the queue cap is reached, bounding the bytes several senders
+can accumulate. `CopyTracker` carries the slot rule from the reference
+(`VICTORY_SHOW_AFTER`): a slot shows a texture only after the copy fence
+completes, and a re-upload hides it again. The synthetic tests vary the
+budget mid-run and check resume, refusal retry, FIFO drain without lost
+uploads, and the cap. Callers supply headroom (from the telemetry
+budgets) and a millisecond clock; wiring into the upload and prefetch
+paths happens when those paths land (roadmap tasks 3–5).
+
 ## Imported implementation provenance
 
 The PE32+ image, layout and COFF import-library readers in `x2x-pe`
