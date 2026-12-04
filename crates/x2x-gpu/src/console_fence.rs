@@ -144,7 +144,90 @@ pub(crate) extern "system" fn signal(this: This, value: u64) -> HResult {
             !reached
         });
     }
+    check_multi_waits();
     crate::console_queue::release_held(false);
+    S_OK
+}
+
+/// A multi-fence wait the title has registered: the event is signalled once
+/// every fence, or any fence when `any` is set, has reached its value. The
+/// fences are held as addresses so the registry stays shareable across threads.
+struct MultiWait {
+    fences: Vec<usize>,
+    values: Vec<u64>,
+    any: bool,
+    event: usize,
+}
+
+static MULTI_WAITS: Mutex<Vec<MultiWait>> = Mutex::new(Vec::new());
+
+fn multi_satisfied(wait: &MultiWait) -> bool {
+    let mut all = !wait.fences.is_empty();
+    for (&fence, &value) in wait.fences.iter().zip(&wait.values) {
+        let reached = completed(fence as This) >= value;
+        if wait.any && reached {
+            return true;
+        }
+        all &= reached;
+    }
+    all
+}
+
+fn check_multi_waits() {
+    let mut waits = MULTI_WAITS.lock().unwrap_or_else(|e| e.into_inner());
+    waits.retain(|wait| {
+        let reached = multi_satisfied(wait);
+        if reached {
+            set_event(wait.event);
+            for &fence in &wait.fences {
+                release(fence as This);
+            }
+        }
+        !reached
+    });
+}
+
+/// Device slot 84 on Series consoles (`WaitForFencesX`): waits for a set of
+/// fences and signals one event. Flags bit 0 selects "any fence" instead of
+/// "every fence". This layer registers the wait and returns, the same
+/// non-blocking contract as [`set_event_on_completion`]; the event is signalled
+/// as soon as the condition holds.
+pub(crate) extern "system" fn multi_fence(
+    _: This,
+    fences: *const This,
+    values: *const u64,
+    count: u32,
+    flags: u32,
+    event: *mut c_void,
+) -> HResult {
+    if fences.is_null() || values.is_null() || count == 0 || event.is_null() {
+        return object::E_INVALIDARG;
+    }
+    // SAFETY: the title passes `count` fence pointers and `count` target values.
+    let (fences, values) = unsafe {
+        (
+            std::slice::from_raw_parts(fences, count as usize),
+            std::slice::from_raw_parts(values, count as usize),
+        )
+    };
+    let wait = MultiWait {
+        fences: fences.iter().map(|&fence| fence as usize).collect(),
+        values: values.to_vec(),
+        any: flags & 1 != 0,
+        event: event as usize,
+    };
+    if multi_satisfied(&wait) {
+        set_event(wait.event);
+        return S_OK;
+    }
+    // The console fences a wait holds stay alive until the wait is resolved.
+    for &fence in &wait.fences {
+        object::add_ref(fence as This);
+    }
+    MULTI_WAITS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(wait);
     S_OK
 }
 
@@ -266,5 +349,143 @@ mod tests {
         let _ = unsafe { CloseHandle(event) };
         let release: extern "system" fn(This) -> u32 = object::slot(fence, 0x10);
         assert_eq!(release(fence), 0);
+    }
+
+    #[test]
+    fn multi_fence_rejects_missing_arguments() {
+        let fence = create_as(&FENCE_IIDS[0], 0, 0);
+        let values = [1_u64];
+        let event = std::ptr::dangling_mut::<c_void>();
+        assert_eq!(
+            multi_fence(
+                std::ptr::null(),
+                std::ptr::null(),
+                values.as_ptr(),
+                1,
+                0,
+                event
+            ),
+            object::E_INVALIDARG
+        );
+        assert_eq!(
+            multi_fence(std::ptr::null(), &fence, std::ptr::null(), 1, 0, event),
+            object::E_INVALIDARG
+        );
+        assert_eq!(
+            multi_fence(std::ptr::null(), &fence, values.as_ptr(), 0, 0, event),
+            object::E_INVALIDARG
+        );
+        assert_eq!(
+            multi_fence(
+                std::ptr::null(),
+                &fence,
+                values.as_ptr(),
+                1,
+                0,
+                std::ptr::null_mut(),
+            ),
+            object::E_INVALIDARG
+        );
+        let release: extern "system" fn(This) -> u32 = object::slot(fence, 0x10);
+        assert_eq!(release(fence), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn multi_fence_waits_for_every_fence_and_releases_its_references() {
+        use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+        use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+
+        let first = create_as(&FENCE_IIDS[0], 0, 0);
+        let second = create_as(&FENCE_IIDS[0], 0, 0);
+        let fences = [first, second];
+        let values = [5_u64, 7];
+        // SAFETY: default attributes and an unnamed manual-reset event.
+        let event = unsafe { CreateEventW(None, true, false, None) }.unwrap();
+        assert_eq!(
+            multi_fence(
+                std::ptr::null(),
+                fences.as_ptr(),
+                values.as_ptr(),
+                2,
+                0,
+                event.0
+            ),
+            S_OK
+        );
+        // SAFETY: the event is live and a zero timeout does not block.
+        assert_ne!(unsafe { WaitForSingleObject(event, 0) }, WAIT_OBJECT_0);
+
+        let signal: extern "system" fn(This, u64) -> HResult = object::slot(first, 0x50);
+        assert_eq!(signal(first, 5), S_OK);
+        // SAFETY: the event is live and one fence of two has been reached.
+        assert_ne!(unsafe { WaitForSingleObject(event, 0) }, WAIT_OBJECT_0);
+        assert_eq!(signal(second, 7), S_OK);
+        // SAFETY: the event is live and every fence has been reached.
+        assert_eq!(unsafe { WaitForSingleObject(event, 0) }, WAIT_OBJECT_0);
+
+        // SAFETY: this test owns the event and closes it exactly once.
+        let _ = unsafe { CloseHandle(event) };
+        let release: extern "system" fn(This) -> u32 = object::slot(first, 0x10);
+        // The wait held one reference of its own and dropped exactly that one.
+        assert_eq!(release(first), 0);
+        assert_eq!(release(second), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn multi_fence_any_flag_and_reached_waits_signal_at_once() {
+        use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+        use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+
+        let first = create_as(&FENCE_IIDS[0], 0, 0);
+        let second = create_as(&FENCE_IIDS[0], 0, 0);
+        let fences = [first, second];
+        let values = [5_u64, 7];
+        // SAFETY: default attributes and an unnamed manual-reset event.
+        let event = unsafe { CreateEventW(None, true, false, None) }.unwrap();
+        assert_eq!(
+            multi_fence(
+                std::ptr::null(),
+                fences.as_ptr(),
+                values.as_ptr(),
+                2,
+                1,
+                event.0
+            ),
+            S_OK
+        );
+        let signal: extern "system" fn(This, u64) -> HResult = object::slot(first, 0x50);
+        assert_eq!(signal(first, 5), S_OK);
+        // SAFETY: the event is live and the "any" condition holds.
+        assert_eq!(unsafe { WaitForSingleObject(event, 0) }, WAIT_OBJECT_0);
+        // SAFETY: this test owns the event and closes it exactly once.
+        let _ = unsafe { CloseHandle(event) };
+        let release: extern "system" fn(This) -> u32 = object::slot(first, 0x10);
+        assert_eq!(release(first), 0);
+        assert_eq!(release(second), 0);
+
+        let reached = create_as(&FENCE_IIDS[0], 9, 0);
+        let fences = [reached];
+        let values = [9_u64];
+        // SAFETY: default attributes and an unnamed manual-reset event.
+        let event = unsafe { CreateEventW(None, true, false, None) }.unwrap();
+        assert_eq!(
+            multi_fence(
+                std::ptr::null(),
+                fences.as_ptr(),
+                values.as_ptr(),
+                1,
+                0,
+                event.0
+            ),
+            S_OK
+        );
+        // SAFETY: the event is live and the wait was satisfied on registration.
+        assert_eq!(unsafe { WaitForSingleObject(event, 0) }, WAIT_OBJECT_0);
+        // SAFETY: this test owns the event and closes it exactly once.
+        let _ = unsafe { CloseHandle(event) };
+        // A satisfied wait takes no reference of its own.
+        assert_eq!(release(reached), 0);
     }
 }

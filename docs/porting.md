@@ -401,3 +401,29 @@ own keyed byte map (two-call `MORE_DATA` protocol), `SetName` only logs, and
 `SetPrivateDataInterface` reports success without retaining the interface —
 recorded in `docs/shortcuts.md`. Tests are synthetic and check the ordering on
 the factory object.
+
+## Console device gaps, multi-fence wait and placed-X2 — 2026-12-04
+
+Device slots 31..=35 and 83, 85 and 88 now answer `E_NOTIMPL`, slot 40
+(`SetStablePowerState`) answers `E_FAIL`, slot 84 (`WaitForFencesX`) registers a
+multi-fence wait, and slot 45 (`CreatePlacedResourceX2`) expands a plain
+description into the component shape and forwards it to slot 77. Sources:
+`omonkeyz/xbox-emulator`
+(https://github.com/omonkeyz/xbox-emulator, commit
+a618736df799d21d9a565d08893355fc3c96fdf5, GPL-3.0),
+`crates/compat/d3d12_xs/src/console_slots_dev2.rs`,
+`crates/compat/d3d12_xs/src/device_console_fix.rs` and
+`crates/compat/d3d12_xs/src/device_ext_a.rs`. The ported part is the ABI and
+the observable answers: the slot numbers, `E_NOTIMPL`/`E_FAIL`, the multi-fence
+argument order with flags bit 0 selecting "any fence", and the `0x40`-byte
+component description whose word at `0x34` becomes `!(flags >> 22) & 2` and
+whose word at `0x38` is zeroed when `flags` bit 22 marks a component.
+
+Deliberately not ported: the reference's device shims that its own installer
+applies only over its own stub defaults (slots 50, 53, 54, 64, 65, 69, 89) —
+they are that project's guesses rather than observed console behavior — and its
+console command-list slot map, which conflicts with this layer's
+VIctory-derived list numbering. The multi-fence wait is a non-blocking
+registration, like this layer's single-fence wait, and the component words are
+produced but not consumed (both recorded in `docs/shortcuts.md`). Tests are
+synthetic and touch no title bytes.

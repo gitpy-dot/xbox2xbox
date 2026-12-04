@@ -185,6 +185,13 @@ const _: () = assert!(size_of::<HeapDesc>() == 0x30);
 const _: () = assert!(offset_of!(HeapDesc, properties) == 0x08);
 const _: () = assert!(offset_of!(HeapDesc, alignment) == 0x20);
 const _: () = assert!(size_of::<ResourceDesc>() == 0x38);
+/// The component-shaped description slot 45 forwards to slot 77.
+const COMPONENT_DESC_SIZE: usize = 0x40;
+/// Aligned so slot 77 can read the plain description out of it.
+#[repr(C, align(8))]
+struct ComponentDesc([u8; COMPONENT_DESC_SIZE]);
+const _: () = assert!(size_of::<ComponentDesc>() == COMPONENT_DESC_SIZE);
+const _: () = assert!(COMPONENT_DESC_SIZE > size_of::<ResourceDesc>());
 const _: () = assert!(offset_of!(ResourceDesc, alignment) == 0x08);
 const _: () = assert!(offset_of!(ResourceDesc, width) == 0x10);
 const _: () = assert!(offset_of!(ResourceDesc, sample) == 0x24);
@@ -1024,6 +1031,58 @@ pub(crate) extern "system" fn create_component_placed(
         "component-placed resource"
     );
     create_placed_at_address(this, address, desc, state, clear, iid, out)
+}
+
+/// Device slot 45 (`CreatePlacedResourceX2`): the console hands this slot a
+/// plain `0x38`-byte description and expects the component-shaped `0x40`-byte
+/// one back at slot 77. Only the console's own component fields change: the
+/// word after `flags` becomes `!(flags >> 22) & 2` and the trailing word is
+/// zeroed when `flags` bit 22 marks a component description. Nothing past the
+/// plain description is read from the caller.
+pub(crate) extern "system" fn create_placed_resource_x2(
+    this: This,
+    locations: *const u64,
+    desc: *const ResourceDesc,
+    state: u32,
+    clear: *const c_void,
+    iid: *const Iid,
+    out: *mut This,
+) -> HResult {
+    // SAFETY: the title supplies a plain description; null is tolerated.
+    let Some(&desc) = (unsafe { desc.as_ref() }) else {
+        return E_INVALIDARG;
+    };
+    let component = component_desc(&desc);
+    create_component_placed(
+        this,
+        locations,
+        component.0.as_ptr().cast::<ResourceDesc>(),
+        state,
+        clear,
+        iid,
+        out,
+    )
+}
+
+/// The console's component description: the plain one plus the two words that
+/// follow it, which only change when `flags` bit 22 marks a component.
+fn component_desc(desc: &ResourceDesc) -> ComponentDesc {
+    let mut component = ComponentDesc([0u8; COMPONENT_DESC_SIZE]);
+    // SAFETY: `component` is `COMPONENT_DESC_SIZE` bytes and `desc` is a
+    // `ResourceDesc`, whose `size_of` is asserted to be the plain `0x38`.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            (&raw const *desc).cast::<u8>(),
+            component.0.as_mut_ptr(),
+            size_of::<ResourceDesc>(),
+        );
+    }
+    let flags = desc.flags as u32;
+    if flags & (1 << 22) != 0 {
+        component.0[0x34..0x38].copy_from_slice(&(!(flags >> 22) & 2).to_le_bytes());
+        component.0[0x38..0x3c].copy_from_slice(&0u32.to_le_bytes());
+    }
+    component
 }
 
 /// Device slot 44 (`CreatePlacedResourceX`): the console places a resource at
@@ -2215,6 +2274,90 @@ mod tests {
             ),
             E_INVALIDARG
         );
+    }
+
+    #[test]
+    fn placed_resource_x2_forwards_the_plain_description_to_slot_77() {
+        let desc = buffer(0x1000);
+        let locations = [DEFAULT_ALIGNMENT, 0x1234, 0x5678];
+        let mut out = std::ptr::null();
+        assert_eq!(
+            create_placed_resource_x2(
+                std::ptr::null(),
+                locations.as_ptr(),
+                &desc,
+                4,
+                std::ptr::null(),
+                &RESOURCE_IIDS[0],
+                &mut out,
+            ),
+            S_OK
+        );
+        assert_eq!(resource(out).desc, desc);
+        assert_eq!(object::release_boxed::<Resource>(out), 0);
+
+        assert_eq!(
+            create_placed_resource_x2(
+                std::ptr::null(),
+                locations.as_ptr(),
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                &RESOURCE_IIDS[0],
+                &mut out,
+            ),
+            E_INVALIDARG
+        );
+        assert_eq!(
+            create_placed_resource_x2(
+                std::ptr::null(),
+                std::ptr::null(),
+                &desc,
+                0,
+                std::ptr::null(),
+                &RESOURCE_IIDS[0],
+                &mut out,
+            ),
+            E_INVALIDARG
+        );
+    }
+
+    #[test]
+    fn component_descriptions_carry_the_console_flag_words() {
+        fn word(desc: &ComponentDesc, offset: usize) -> u32 {
+            u32::from_le_bytes(desc.0[offset..offset + 4].try_into().unwrap())
+        }
+        let plain = ResourceDesc {
+            flags: 0,
+            ..buffer(0x1000)
+        };
+        let expanded = component_desc(&plain);
+        let mut expected = [0u8; size_of::<ResourceDesc>()];
+        // SAFETY: the source is a live `ResourceDesc` of the asserted size.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                (&raw const plain).cast::<u8>(),
+                expected.as_mut_ptr(),
+                expected.len(),
+            );
+        }
+        assert_eq!(&expanded.0[..0x34], &expected[..0x34]);
+        assert_eq!((word(&expanded, 0x34), word(&expanded, 0x38)), (0, 0));
+
+        let component = ResourceDesc {
+            flags: 1 << 22,
+            ..buffer(0x1000)
+        };
+        let expanded = component_desc(&component);
+        assert_eq!(word(&expanded, 0x30), 1 << 22);
+        assert_eq!((word(&expanded, 0x34), word(&expanded, 0x38)), (2, 0));
+
+        let both = ResourceDesc {
+            flags: (1 << 22) | (1 << 23),
+            ..buffer(0x1000)
+        };
+        let expanded = component_desc(&both);
+        assert_eq!((word(&expanded, 0x34), word(&expanded, 0x38)), (0, 0));
     }
 
     #[test]

@@ -51,3 +51,16 @@ words remain opaque after recording. No visual menu result is implied.
 no layer method reads an interface back, so only `SetPrivateData`/`GetPrivateData`
 bytes are kept. `SetName` never reaches a debug object (none exists yet) and
 only logs.
+
+## Console device gaps, multi-fence wait and placed-X2 — 2026-12-04
+
+Device slot 84 registers a multi-fence wait and returns instead of blocking,
+the same contract as this layer's single-fence `SetEventOnCompletion`; a
+blocking wait is not implemented and a null event is refused with
+`E_INVALIDARG`. The wait holds one reference per fence until its condition
+holds, so a fence that is never signalled keeps that reference. Slot 45 reads
+only the plain `0x38`-byte description and writes the two console component
+words; slot 77 records the location block but creates no compression metadata
+(HTILE/CMASK) and backs the resource with the title's address only. Slots
+31..=35, 83, 85 and 88 answer `E_NOTIMPL` and slot 40 answers `E_FAIL` without
+any console-side state behind them.

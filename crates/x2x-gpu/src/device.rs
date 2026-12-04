@@ -13,7 +13,7 @@ use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::object::{
-    self, E_INVALIDARG, E_NOINTERFACE, HResult, Iid, Object, S_FALSE, S_OK, Table, This,
+    self, E_FAIL, E_INVALIDARG, E_NOINTERFACE, HResult, Iid, Object, S_FALSE, S_OK, Table, This,
 };
 
 const DEVICE_IID: Iid = crate::object::guid(
@@ -428,6 +428,20 @@ extern "system" fn adapter_luid(_: This, out: *mut [u32; 2]) {
     }
 }
 
+/// Device slot 40: `SetStablePowerState`. The console driver has no stable
+/// power state to enter and fails the call.
+extern "system" fn set_stable_power_state(_: This, _enable: i32) -> HResult {
+    E_FAIL
+}
+
+/// Slots the console answers with `E_NOTIMPL`: 31..=35 are the methods the
+/// Series driver leaves unimplemented, and 83, 85 and 88 are the opaque
+/// preview resources and the Xbox One multi-fence entry, which Series consoles
+/// do not provide.
+extern "system" fn not_implemented(_: This) -> HResult {
+    object::E_NOTIMPL
+}
+
 /// Room beyond all known device levels makes newer title calls fail safely.
 static FUNCTIONS: Table<160> = {
     let mut functions = object::d3d12_object(object::missing_table::<{ object::DEVICE }, 160>());
@@ -455,13 +469,20 @@ static FUNCTIONS: Table<160> = {
     functions[27] = crate::console_resource::create_committed as *const ();
     functions[28] = crate::console_resource::create_heap as *const ();
     functions[29] = crate::console_resource::create_placed as *const ();
+    functions[31] = not_implemented as *const (); // 0xf8
+    functions[32] = not_implemented as *const (); // 0x100
+    functions[33] = not_implemented as *const (); // 0x108
+    functions[34] = not_implemented as *const (); // 0x110
+    functions[35] = not_implemented as *const (); // 0x118
     functions[36] = crate::console_fence::create as *const ();
     functions[37] = removed_reason as *const ();
     functions[38] = crate::console_resource::copyable_footprints as *const ();
     functions[39] = crate::console_query::create as *const ();
+    functions[40] = set_stable_power_state as *const (); // 0x140
     functions[41] = crate::console_signature::create as *const ();
     functions[43] = adapter_luid as *const (); // 0x158
     functions[44] = crate::console_resource::create_placed_at_address as *const (); // 0x160
+    functions[45] = crate::console_resource::create_placed_resource_x2 as *const (); // 0x168
     functions[48] = crate::console_queue::create_x as *const ();
     functions[61] = crate::console_descriptor::create_sampler_x as *const ();
     functions[62] = crate::console_pipeline::create_compute_x as *const (); // 0x1f0
@@ -479,6 +500,10 @@ static FUNCTIONS: Table<160> = {
     functions[79] = crate::frame::schedule as *const (); // 0x278
     functions[80] = crate::frame::wait as *const (); // 0x280
     functions[81] = crate::frame::statistics as *const (); // 0x288
+    functions[83] = not_implemented as *const (); // 0x298 opaque committed resource
+    functions[84] = crate::console_fence::multi_fence as *const (); // 0x2a0
+    functions[85] = not_implemented as *const (); // 0x2a8 opaque allocation info
+    functions[88] = not_implemented as *const (); // 0x2c0 Xbox One multi-fence
     functions[86] = crate::console_pipeline::create_stream as *const (); // 0x2b0
     functions[108] = crate::console_resource::allocation_info2 as *const ();
     functions[127] = crate::console_resource::create_committed3 as *const ();
@@ -1082,13 +1107,20 @@ mod tests {
                     | 27
                     | 28
                     | 29
+                    | 31
+                    | 32
+                    | 33
+                    | 34
+                    | 35
                     | 36
                     | 37
                     | 38
                     | 39
+                    | 40
                     | 41
                     | 43
                     | 44
+                    | 45
                     | 48
                     | 61
                     | 62
@@ -1106,7 +1138,11 @@ mod tests {
                     | 79
                     | 80
                     | 81
+                    | 83
+                    | 84
+                    | 85
                     | 86
+                    | 88
                     | 108
                     | 127
                     | 133
@@ -1122,6 +1158,60 @@ mod tests {
         let missing: extern "system" fn() -> HResult = object::slot(device(), 30 * 8);
         assert_eq!(missing(), object::E_NOTIMPL);
         assert!(object::missing_reported(object::DEVICE, 30));
+    }
+
+    #[test]
+    fn stable_power_state_fails_and_console_gaps_answer_not_implemented() {
+        let stable: extern "system" fn(This, i32) -> HResult = object::slot(device(), 40 * 8);
+        assert_eq!(stable(device(), 1), E_FAIL);
+        assert_eq!(stable(device(), 0), E_FAIL);
+
+        for index in [31, 32, 33, 34, 35, 83, 85, 88] {
+            let gap: extern "system" fn(This) -> HResult = object::slot(device(), index * 8);
+            assert_eq!(gap(device()), object::E_NOTIMPL, "slot {index}");
+        }
+    }
+
+    #[test]
+    fn multi_fence_slot_is_wired_and_validates_its_arguments() {
+        type MultiFence =
+            extern "system" fn(This, *const This, *const u64, u32, u32, *mut c_void) -> HResult;
+        let wait: MultiFence = object::slot(device(), 84 * 8);
+        let fences = [device()];
+        let values = [1_u64];
+        assert_eq!(
+            wait(
+                device(),
+                std::ptr::null(),
+                values.as_ptr(),
+                1,
+                0,
+                std::ptr::dangling_mut()
+            ),
+            E_INVALIDARG
+        );
+        assert_eq!(
+            wait(
+                device(),
+                fences.as_ptr(),
+                values.as_ptr(),
+                0,
+                0,
+                std::ptr::dangling_mut()
+            ),
+            E_INVALIDARG
+        );
+        assert_eq!(
+            wait(
+                device(),
+                fences.as_ptr(),
+                values.as_ptr(),
+                1,
+                0,
+                std::ptr::null_mut()
+            ),
+            E_INVALIDARG
+        );
     }
 
     #[test]
