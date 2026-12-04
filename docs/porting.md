@@ -427,3 +427,25 @@ VIctory-derived list numbering. The multi-fence wait is a non-blocking
 registration, like this layer's single-fence wait, and the component words are
 produced but not consumed (both recorded in `docs/shortcuts.md`). Tests are
 synthetic and touch no title bytes.
+
+## Queue clock calibration — 2026-12-04
+
+Console queue slot 17 (`GetClockCalibration`) now writes the GPU counter and
+the CPU performance counter. Sources: `omonkeyz/xbox-emulator`
+(https://github.com/omonkeyz/xbox-emulator, commit
+a618736df799d21d9a565d08893355fc3c96fdf5, GPL-3.0),
+`crates/compat/d3d12_xs/src/ts99.rs` (slot 17 calls the console clock and
+returns `S_OK` regardless of the ioctl's outcome),
+`crates/compat/xgs-kmd-emu/src/gpu_clock.rs` (a null output is skipped, both
+tokens are 99.75 MHz GPU ticks derived from QPC and raw QPC ticks), and
+`crates/compat/d3d12_xs/src/hw_tests.rs:886`, which pins the console slot
+order: 16 is the 99.75 MHz frequency and 17 is the bracketed calibration.
+
+The ported part is the ABI and the observable answers: slot 17 next to
+frequency at 16, both outputs optional with `S_OK` in every case. The tick
+base itself follows this layer's VIctory-derived clock (`crate::clock`): 100
+MHz GPU ticks since process start and raw `QueryPerformanceCounter` ticks,
+so calibration and timestamp frequency agree with each other. Changing the
+frequency constant to the console's 99.75 MHz would move the proven VIctory
+timing model and is not done here (recorded in `docs/shortcuts.md`). Tests
+are synthetic.

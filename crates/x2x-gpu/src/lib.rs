@@ -31,6 +31,7 @@
 
 pub mod budget_gate;
 pub mod cache;
+pub(crate) mod clock;
 pub mod command_memory;
 pub mod console;
 pub(crate) mod console_descriptor;

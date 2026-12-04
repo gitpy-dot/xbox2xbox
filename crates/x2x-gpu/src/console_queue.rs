@@ -437,7 +437,27 @@ extern "system" fn timestamp_frequency(_: This, out: *mut u64) -> HResult {
         return E_INVALIDARG;
     }
     // SAFETY: checked non-null; the title supplies room for one u64.
-    unsafe { out.write(100_000_000) };
+    unsafe { out.write(crate::clock::FREQUENCY) };
+    S_OK
+}
+
+/// Console queue `GetClockCalibration` (slot 17): the GPU counter and the
+/// CPU performance counter, read as close together as the host allows.
+///
+/// The console writes only the pointers it is given and answers `S_OK`
+/// either way: a null output is skipped, not refused.
+extern "system" fn clock_calibration(_: This, gpu: *mut u64, cpu: *mut u64) -> HResult {
+    let gpu_tick = crate::clock::gpu_ticks();
+    let cpu_tick = crate::clock::cpu_ticks();
+    // SAFETY: each pointer, when non-null, has room for one u64.
+    unsafe {
+        if !gpu.is_null() {
+            gpu.write(gpu_tick);
+        }
+        if !cpu.is_null() {
+            cpu.write(cpu_tick);
+        }
+    }
     S_OK
 }
 
@@ -542,7 +562,7 @@ extern "system" fn present(
     S_OK
 }
 
-const METHODS: [(usize, *const ()); 17] = [
+const METHODS: [(usize, *const ()); 18] = [
     (0, query as *const ()),
     (2, release as *const ()),
     (7, object::parent_device as *const ()),
@@ -553,6 +573,7 @@ const METHODS: [(usize, *const ()); 17] = [
     (14, signal as *const ()),
     (15, wait as *const ()),
     (16, timestamp_frequency as *const ()),
+    (17, clock_calibration as *const ()),
     (21, suspend as *const ()),
     (22, resume as *const ()),
     (26, desc as *const ()),
@@ -770,7 +791,7 @@ mod tests {
         let mut value = 0;
         assert_eq!(frequency(queue, std::ptr::null_mut()), E_INVALIDARG);
         assert_eq!(frequency(queue, &mut value), S_OK);
-        assert_eq!(value, 100_000_000);
+        assert_eq!(value, crate::clock::FREQUENCY);
         let present: extern "system" fn(This, u32, *const Plane, *const u8) -> HResult =
             object::slot(queue, 0xf0);
         assert_eq!(
@@ -783,12 +804,42 @@ mod tests {
     }
 
     #[test]
+    fn clock_calibration_writes_each_counter_it_is_given() {
+        let _serial = lock(&TEST_LOCK);
+        let queue = create_as(&QueueDesc {
+            kind: 0,
+            priority: 0,
+            flags: 0,
+            nodes: 1,
+        });
+        let calibration: extern "system" fn(This, *mut u64, *mut u64) -> HResult =
+            object::slot(queue, 0x88);
+        let (mut gpu, mut cpu) = (0u64, 0u64);
+        assert_eq!(calibration(queue, &mut gpu, &mut cpu), S_OK);
+        assert!(gpu > 0 && cpu > 0);
+        // The console skips a null output instead of refusing the call.
+        let mut only = 0u64;
+        assert_eq!(calibration(queue, std::ptr::null_mut(), &mut only), S_OK);
+        assert!(only > 0);
+        assert_eq!(
+            calibration(queue, std::ptr::null_mut(), std::ptr::null_mut()),
+            S_OK
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let (mut later_gpu, mut later_cpu) = (0u64, 0u64);
+        assert_eq!(calibration(queue, &mut later_gpu, &mut later_cpu), S_OK);
+        assert!(later_gpu > gpu && later_cpu > cpu);
+        release(queue);
+    }
+
+    #[test]
     fn newer_queue_slots_shift_only_from_signal_onward() {
         let old = queue_table(false);
         let new = queue_table(true);
         assert_eq!(old[10], new[10]);
         assert_eq!(old[14], new[16]);
         assert_eq!(old[16], new[18]);
+        assert_eq!(old[17], new[19]);
         assert_eq!(old[21], new[23]);
         assert_eq!(old[22], new[24]);
         assert_eq!(old[21], suspend as *const ());

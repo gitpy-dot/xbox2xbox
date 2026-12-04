@@ -64,3 +64,15 @@ words; slot 77 records the location block but creates no compression metadata
 (HTILE/CMASK) and backs the resource with the title's address only. Slots
 31..=35, 83, 85 and 88 answer `E_NOTIMPL` and slot 40 answers `E_FAIL` without
 any console-side state behind them.
+
+## Queue clock calibration — 2026-12-04
+
+`GetClockCalibration` reports this layer's process timeline, not a GPU
+clock: the GPU tick is 100 MHz since process start (the same base
+`GetTimestampFrequency` names) and the CPU tick is the raw performance
+counter. The console runs its GPU counter at 99.75 MHz from boot; that
+difference is accepted because every timestamp this layer writes comes from
+the same process timeline, so titles that divide by the reported frequency
+stay consistent. Null outputs are skipped rather than refused, matching the
+console ioctl. The two reads are taken back-to-back on the calling thread,
+not sampled by the kernel, so the pair is tighter than the console's.
