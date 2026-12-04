@@ -349,6 +349,9 @@ impl HostDevice {
     }
 }
 
+mod presenter;
+pub use presenter::HostPresenter;
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -369,6 +372,7 @@ mod tests {
         GraphicsStateDesc, InputElementDesc, PipelineStateDesc, RasterizerDesc, Shader, ShaderKind,
     };
     use crate::root::RootSignature;
+    use presenter::{present_transition_barrier, release_present_transition_barrier};
     use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
     use windows::Win32::Graphics::Direct3D::{
@@ -380,15 +384,13 @@ mod tests {
         D3D12_DESCRIPTOR_HEAP_TYPE_DSV, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, D3D12_HEAP_TYPE_DEFAULT,
         D3D12_HEAP_TYPE_READBACK, D3D12_HEAP_TYPE_UPLOAD,
         D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
-        D3D12_RESOURCE_BARRIER, D3D12_RESOURCE_BARRIER_0, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
-        D3D12_RESOURCE_BARRIER_FLAG_NONE, D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
-        D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-        D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-        D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST,
-        D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_GENERIC_READ,
-        D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET,
-        D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER,
-        D3D12_RESOURCE_TRANSITION_BARRIER, D3D12_SUBRESOURCE_FOOTPRINT,
+        D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_DIMENSION_BUFFER,
+        D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON,
+        D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE,
+        D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_STATE_PRESENT,
+        D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, D3D12_SUBRESOURCE_FOOTPRINT,
         D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_UAV_DIMENSION_BUFFER,
         D3D12_UNORDERED_ACCESS_VIEW_DESC, D3D12_UNORDERED_ACCESS_VIEW_DESC_0, D3D12_VIEWPORT,
         ID3D12Resource,
@@ -407,7 +409,7 @@ mod tests {
         CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
         DispatchMessageW, GetMessageW, MSG, PostQuitMessage, RegisterClassW, SW_SHOW, ShowWindow,
         UnregisterClassW, WM_CLOSE, WM_DESTROY, WNDCLASSW, WS_CAPTION, WS_MINIMIZEBOX,
-        WS_OVERLAPPED, WS_SYSMENU, WS_VISIBLE,
+        WS_OVERLAPPED, WS_SYSMENU,
     };
     use windows::core::{PCSTR, PCWSTR, w};
 
@@ -496,7 +498,7 @@ mod tests {
         }
     }
 
-    fn create_smoke_window() -> HostResult<(HWND, HINSTANCE)> {
+    fn create_smoke_window(visible: bool) -> HostResult<(HWND, HINSTANCE)> {
         // SAFETY: querying the current module does not require caller-owned memory.
         let module = unsafe { GetModuleHandleW(None)? };
         let instance = HINSTANCE(module.0);
@@ -524,7 +526,7 @@ mod tests {
                 Default::default(),
                 class_name,
                 w!("xbox2xbox - synthetic D3D12 draw"),
-                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE,
+                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 560,
@@ -535,9 +537,11 @@ mod tests {
                 None,
             )?
         };
-        // SAFETY: `hwnd` is the newly created live window.
-        unsafe {
-            let _ = ShowWindow(hwnd, SW_SHOW);
+        if visible {
+            // SAFETY: `hwnd` is the newly created live window.
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+            }
         }
         Ok((hwnd, instance))
     }
@@ -556,33 +560,6 @@ mod tests {
             // SAFETY: `message` was initialized by the successful `GetMessageW`.
             let _ = unsafe { DispatchMessageW(&message) };
         }
-    }
-
-    fn present_transition_barrier(
-        resource: &ID3D12Resource,
-        state_before: D3D12_RESOURCE_STATES,
-        state_after: D3D12_RESOURCE_STATES,
-    ) -> D3D12_RESOURCE_BARRIER {
-        D3D12_RESOURCE_BARRIER {
-            Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
-            Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
-            Anonymous: D3D12_RESOURCE_BARRIER_0 {
-                Transition: std::mem::ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
-                    pResource: std::mem::ManuallyDrop::new(Some(resource.clone())),
-                    Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
-                    StateBefore: state_before,
-                    StateAfter: state_after,
-                }),
-            },
-        }
-    }
-
-    fn release_present_transition_barrier(barrier: D3D12_RESOURCE_BARRIER) {
-        // SAFETY: the union contains the transition variant created above, and
-        // extracting it once releases the cloned COM reference after recording.
-        let transition =
-            unsafe { std::mem::ManuallyDrop::into_inner(barrier.Anonymous.Transition) };
-        drop(std::mem::ManuallyDrop::into_inner(transition.pResource));
     }
 
     macro_rules! smoke_stage {
@@ -858,6 +835,21 @@ mod tests {
                 "offscreen draw smoke requires a real GPU, not WARP",
             ));
         }
+        draw_frame(device, false)
+    }
+
+    #[test]
+    #[ignore = "explicit WARP draw and hidden DXGI window"]
+    fn warp_draw_and_present() -> HostResult<()> {
+        let device = HostDevice::create(HostOptions {
+            warp: true,
+            ..Default::default()
+        })?;
+        assert!(device.adapter().software);
+        draw_frame(device, true)
+    }
+
+    fn draw_frame(device: HostDevice, hidden: bool) -> HostResult<()> {
         eprintln!("GPU smoke: adapter {}", device.adapter().name);
 
         const WIDTH: u32 = 64;
@@ -1337,8 +1329,27 @@ float4 ps_main(PixelIn input) : SV_Target0 {
             vertex_pixels.len() / 4
         );
 
-        if std::env::var_os("X2X_GPU_DRAW_VISIBLE").as_deref() == Some(std::ffi::OsStr::new("1")) {
-            let (hwnd, instance) = smoke_stage!("create preview window", create_smoke_window())?;
+        if hidden {
+            let (hwnd, instance) = create_smoke_window(false)?;
+            let result = (|| -> HostResult<()> {
+                let mut presenter = HostPresenter::new(&device, hwnd)?;
+                for _ in 0..3 {
+                    presenter.present(&target, D3D12_RESOURCE_STATE_COPY_SOURCE)?;
+                }
+                eprintln!("WARP: three DXGI presents completed");
+                Ok(())
+            })();
+            // SAFETY: the presenter was dropped and this thread owns the hidden window.
+            unsafe {
+                DestroyWindow(hwnd)?;
+                UnregisterClassW(w!("x2x-gpu-draw-smoke"), Some(instance))?;
+            }
+            result?;
+        } else if std::env::var_os("X2X_GPU_DRAW_VISIBLE").as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+        {
+            let (hwnd, instance) =
+                smoke_stage!("create preview window", create_smoke_window(true))?;
             // SAFETY: factory creation does not require caller-owned pointers.
             let factory: IDXGIFactory4 = unsafe { CreateDXGIFactory1()? };
             const PREVIEW_SIZE: u32 = 512;

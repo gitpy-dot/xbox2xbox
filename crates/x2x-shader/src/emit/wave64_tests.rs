@@ -216,7 +216,7 @@ fn a_sum_of_halves_over_the_wave_is_the_consoles_tree_bit_for_bit() {
     let _one = super::valu_tests::ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let Ok(host) = Host::new(false) else {
+    let Ok(host) = Host::test_backend(false) else {
         eprintln!("no SM 6.6 hardware device; not run");
         return;
     };
@@ -338,7 +338,7 @@ fn dispatched(shader: &HostShader, constants: &[u32]) -> Option<u32> {
     let _one = super::valu_tests::ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let Ok(host) = Host::new(false) else {
+    let Ok(host) = Host::test_backend(false) else {
         eprintln!("no SM 6.6 hardware device; not run");
         return None;
     };
@@ -565,7 +565,7 @@ fn a_16_bit_sum_rounds_to_nearest_when_asked_to() {
             let mut copy = shader.dxil.clone();
             v.validate(&mut copy).expect("DXIL validation failed");
         }
-        let Ok(host) = Host::new(false) else {
+        let Ok(host) = Host::test_backend(false) else {
             eprintln!("no SM 6.6 hardware device; not run");
             return;
         };
@@ -644,7 +644,7 @@ fn a_wave_or_inside(skip: u32, name: &str) {
     let _one = super::valu_tests::ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let Ok(host) = Host::new(false) else {
+    let Ok(host) = Host::test_backend(false) else {
         eprintln!("no SM 6.6 hardware device; not run");
         return;
     };
@@ -696,7 +696,7 @@ fn on_the_card(shader: &HostShader, constants: [u32; 2]) -> Option<u32> {
 
 /// As [`on_the_card`], and gives the first `dwords` dwords of the UAV.
 fn whole_uav(shader: &HostShader, constants: [u32; 2], dwords: u32) -> Option<Vec<u32>> {
-    let Ok(host) = Host::new(false) else {
+    let Ok(host) = Host::test_backend(false) else {
         eprintln!("no SM 6.6 hardware device; not run");
         return None;
     };
@@ -972,7 +972,7 @@ fn a_first_lane_read_of_a_wave_alike_sum_under_a_wave_alike_loop() {
     let _one = super::valu_tests::ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let Ok(host) = Host::new(false) else {
+    let Ok(host) = Host::test_backend(false) else {
         eprintln!("no SM 6.6 hardware device; not run");
         return;
     };
@@ -1417,7 +1417,9 @@ fn partial_dispatch_with_a_cross_half_wave_op_runs_in_32_lane_waves() {
     let _one = super::valu_tests::ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let Ok(host) = Host::new(false) else { return };
+    let Ok(host) = Host::test_backend(false) else {
+        return;
+    };
     let (root, pso) = host
         .compute_pipeline(&shader)
         .expect("the host makes the 32-lane pipeline");
@@ -1566,7 +1568,7 @@ fn both_host_waves_observe_the_lds_flag_after_the_join() {
     let _one = super::valu_tests::ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let Ok(host) = Host::new(false) else {
+    let Ok(host) = Host::test_backend(false) else {
         eprintln!("no SM 6.6 hardware adapter, skipping flag dispatches");
         return;
     };

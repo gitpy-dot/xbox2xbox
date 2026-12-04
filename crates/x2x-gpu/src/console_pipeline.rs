@@ -454,9 +454,7 @@ static FUNCTIONS: Table<24> = {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::object::{
-        E_NOINTERFACE, E_NOTIMPL, E_POINTER, IUNKNOWN, S_FALSE, S_OK, missing_reported,
-    };
+    use crate::object::{E_NOINTERFACE, E_POINTER, IUNKNOWN, S_FALSE, S_OK};
 
     const OTHER_IID: Iid = object::guid(0x5a5a_5a5a, 0x5a5a, 0x5a5a, [0x5a; 8]);
     const NONE: Bytecode = Bytecode {
@@ -633,9 +631,12 @@ mod tests {
         assert_eq!(FUNCTIONS.0[7], object::parent_device as *const ());
 
         let this = create_compute_with(&[1, 2, 3, 4]);
-        let missing: extern "system" fn() -> HResult = object::slot(this, 0x28);
-        assert_eq!(missing(), E_NOTIMPL);
-        assert!(missing_reported(ObjectKind::Pipeline.index(), 5));
+        let set_interface: extern "system" fn(This, *const Iid, This) -> HResult =
+            object::slot(this, 0x28);
+        assert_eq!(
+            set_interface(this, std::ptr::null(), std::ptr::null_mut()),
+            S_OK
+        );
 
         let set_name: extern "system" fn(This, *const u16) -> HResult = object::slot(this, 0x30);
         assert_eq!(set_name(this, std::ptr::null()), S_OK);

@@ -3,11 +3,16 @@
 //! This is a GPL-3.0-or-later port of the corresponding module in
 //! VIctory-7900XTX (`victory-hle/src/modules/xg.rs`), with the same public
 //! object ABI. Layout and copy work is supplied by `x2x-formats`.
+//!
+//! The standalone layout, buffer and library-lifetime exports follow the
+//! read-only `omonkeyz/xbox-emulator` reference's `xg_xs` contract; the
+//! port and its commit are recorded in `docs/porting.md`.
 #![allow(non_snake_case)]
 // Title code passes pointers the real library would trust.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Condvar, Mutex};
 
 use x2x_formats::texture::{Dimension, Error, Layout, Swizzle, Texture, TextureDesc};
 
@@ -74,6 +79,57 @@ pub extern "system" fn XGSuggestSwizzleMode(
     }
 }
 
+/// Library lifetime. Both calls answer whether the library was already
+/// initialized, as the reference does; nothing here allocates.
+static INITIALIZED: AtomicBool = AtomicBool::new(false);
+
+pub extern "system" fn XGInitializeLibrary() -> i32 {
+    i32::from(INITIALIZED.swap(true, Ordering::AcqRel))
+}
+
+pub extern "system" fn XGTerminateLibrary() -> i32 {
+    i32::from(!INITIALIZED.swap(false, Ordering::AcqRel))
+}
+
+/// Version 4 selects newer address equations in the reference; our layouts
+/// use only the swizzle mode they are given. See `docs/shortcuts.md`.
+pub extern "system" fn XGSetHardwareVersion(version: u32) -> i32 {
+    crate::tracing::debug!(version, "XGSetHardwareVersion");
+    i32::from(INITIALIZED.swap(true, Ordering::AcqRel))
+}
+
+/// Exclusive locking spans calls (`Enter` returns before `Leave`), so the
+/// lock is hand-rolled over a flag instead of a guard.
+static LOCKING: AtomicBool = AtomicBool::new(false);
+static LOCKED: AtomicBool = AtomicBool::new(false);
+static LOCK: Mutex<()> = Mutex::new(());
+static LOCK_READY: Condvar = Condvar::new();
+
+pub extern "system" fn XGEnableExclusiveLocking(enable: i32) {
+    LOCKING.store(enable != 0, Ordering::Release);
+}
+
+pub extern "system" fn XGEnterExclusiveLock() -> i32 {
+    if !LOCKING.load(Ordering::Acquire) {
+        return 0;
+    }
+    let mut guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    while LOCKED.load(Ordering::Acquire) {
+        guard = LOCK_READY.wait(guard).unwrap_or_else(|e| e.into_inner());
+    }
+    LOCKED.store(true, Ordering::Release);
+    1
+}
+
+pub extern "system" fn XGLeaveExclusiveLock() {
+    if !LOCKING.load(Ordering::Acquire) {
+        return;
+    }
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    LOCKED.store(false, Ordering::Release);
+    LOCK_READY.notify_one();
+}
+
 #[repr(C)]
 pub struct Computer {
     vtable: &'static Vtable,
@@ -99,6 +155,12 @@ pub extern "system" fn XGCreateTextureComputer(
     let (Some(&desc), false) = (unsafe { desc.as_ref() }, out.is_null()) else {
         return E_INVALIDARG;
     };
+    create(desc, out)
+}
+
+fn create(desc: ResourceDesc, out: *mut This) -> HRESULT {
+    // SAFETY: the caller checked the output pointer.
+    unsafe { out.write(std::ptr::null_mut()) };
     let Some(texture) = texture(&desc) else {
         crate::tracing::warn!(?desc, "no texture layout");
         return E_INVALIDARG;
@@ -149,6 +211,186 @@ fn texture(desc: &ResourceDesc) -> Option<Texture> {
     })
     .ok()?;
     (texture.planes[0].layout.mips.len() <= MIPS).then_some(texture)
+}
+
+/// The legacy `xg_xs` texture descriptions (`Tex1DDesc`, `Tex2DDesc`,
+/// `Tex3DDesc`): packed 32-bit fields, unlike the D3D12-shaped
+/// [`ResourceDesc`]. `swizzle` is a bare mode number, 0 being linear.
+#[derive(Debug, Clone, Copy)]
+struct LegacyDesc {
+    dimension: u32,
+    width: u32,
+    height: u32,
+    depth_or_array: u32,
+    mips: u32,
+    format: u32,
+    samples: u32,
+    swizzle: u32,
+}
+
+fn read_u32(p: *const u8, offset: usize) -> u32 {
+    // SAFETY: the caller passes a descriptor that holds at least these bytes.
+    unsafe { (p.add(offset) as *const u32).read_unaligned() }
+}
+
+fn legacy_1d(p: *const u8) -> LegacyDesc {
+    LegacyDesc {
+        dimension: TEXTURE_1D,
+        width: read_u32(p, 0),
+        height: 1,
+        depth_or_array: read_u32(p, 8),
+        mips: read_u32(p, 4),
+        format: read_u32(p, 0xc),
+        samples: 1,
+        swizzle: read_u32(p, 0x20),
+    }
+}
+
+fn legacy_2d(p: *const u8) -> LegacyDesc {
+    LegacyDesc {
+        dimension: 3,
+        width: read_u32(p, 0),
+        height: read_u32(p, 4),
+        depth_or_array: read_u32(p, 0xc),
+        mips: read_u32(p, 8),
+        format: read_u32(p, 0x10),
+        samples: read_u32(p, 0x14),
+        swizzle: read_u32(p, 0x2c),
+    }
+}
+
+fn legacy_3d(p: *const u8) -> LegacyDesc {
+    LegacyDesc {
+        dimension: TEXTURE_3D,
+        width: read_u32(p, 0),
+        height: read_u32(p, 4),
+        depth_or_array: read_u32(p, 8),
+        mips: read_u32(p, 0xc),
+        format: read_u32(p, 0x10),
+        samples: 1,
+        swizzle: read_u32(p, 0x24),
+    }
+}
+
+fn legacy_resource(d: LegacyDesc) -> Option<ResourceDesc> {
+    Some(ResourceDesc {
+        dimension: d.dimension,
+        alignment: 0,
+        width: u64::from(d.width),
+        height: d.height,
+        depth_or_array: u16::try_from(d.depth_or_array).ok()?,
+        mips: u16::try_from(d.mips).ok()?,
+        format: d.format,
+        samples: d.samples,
+        quality: 0,
+        layout: match d.swizzle & 31 {
+            0 => ROW_MAJOR,
+            mode => SWIZZLED | mode,
+        },
+        flags: 0,
+    })
+}
+
+fn legacy_computer(d: Option<LegacyDesc>, out: *mut This) -> HRESULT {
+    let Some(desc) = d.and_then(legacy_resource) else {
+        // SAFETY: the caller checked the output pointer.
+        unsafe { out.write(std::ptr::null_mut()) };
+        return E_INVALIDARG;
+    };
+    create(desc, out)
+}
+
+fn legacy_layout(d: Option<LegacyDesc>, out: *mut LayoutOut) -> HRESULT {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    let Some(desc) = d.and_then(legacy_resource) else {
+        return E_INVALIDARG;
+    };
+    let Some(texture) = texture(&desc) else {
+        crate::tracing::warn!(?desc, "no texture layout");
+        return E_INVALIDARG;
+    };
+    let mips = texture.planes[0].layout.mips.len() as u32;
+    write_layout(&desc, mips, &texture, out)
+}
+
+pub extern "system" fn XGComputeTexture1DLayout(desc: *const u8, out: *mut LayoutOut) -> HRESULT {
+    if desc.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: the title passes a descriptor and output, either possibly null.
+    legacy_layout(Some(legacy_1d(desc)), out)
+}
+
+pub extern "system" fn XGComputeTexture2DLayout(desc: *const u8, out: *mut LayoutOut) -> HRESULT {
+    if desc.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: as above.
+    legacy_layout(Some(legacy_2d(desc)), out)
+}
+
+pub extern "system" fn XGComputeTexture3DLayout(desc: *const u8, out: *mut LayoutOut) -> HRESULT {
+    if desc.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: as above.
+    legacy_layout(Some(legacy_3d(desc)), out)
+}
+
+pub extern "system" fn XGCreateTexture1DComputer(desc: *const u8, out: *mut This) -> HRESULT {
+    if desc.is_null() || out.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: as above.
+    legacy_computer(Some(legacy_1d(desc)), out)
+}
+
+pub extern "system" fn XGCreateTexture2DComputer(desc: *const u8, out: *mut This) -> HRESULT {
+    if desc.is_null() || out.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: as above.
+    legacy_computer(Some(legacy_2d(desc)), out)
+}
+
+pub extern "system" fn XGCreateTexture3DComputer(desc: *const u8, out: *mut This) -> HRESULT {
+    if desc.is_null() || out.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: as above.
+    legacy_computer(Some(legacy_3d(desc)), out)
+}
+
+const BUFFER_BIND_VALID: u32 = 0xffff_f900;
+const BUFFER_MISC_VALID: u32 = 0xf385_6d0a;
+
+/// `(byte width, bind flags, misc flags)`: only placement is reported, so the
+/// result carries a size, an alignment and single mip and plane counts.
+pub extern "system" fn XGComputeBufferLayout(desc: *const u8, out: *mut LayoutOut) -> HRESULT {
+    if desc.is_null() || out.is_null() {
+        return E_INVALIDARG;
+    }
+    let bytes = read_u32(desc, 0);
+    let bind = read_u32(desc, 8);
+    let misc = read_u32(desc, 0x10);
+    if bytes == 0 || bind & BUFFER_BIND_VALID != 0 || misc & BUFFER_MISC_VALID != 0 {
+        return E_INVALIDARG;
+    }
+    if misc & 0x0400_0000 != 0 && bytes & 0xffff != 0 {
+        return E_INVALIDARG;
+    }
+    // SAFETY: the caller supplies a full output object; every field is plain data.
+    let out = unsafe {
+        out.write_bytes(0, 1);
+        &mut *out
+    };
+    out.size = u64::from(bytes);
+    out.alignment = if misc & 0x0c00_0000 != 0 { 0x1_0000 } else { 4 };
+    out.mips = 1;
+    out.dimension = 1;
+    S_OK
 }
 
 /// One mip in the ABI layout. Offsets 0x00, 0x08, 0x10 and 0x1c are read by
@@ -271,23 +513,26 @@ extern "system" fn release(this: This) -> u32 {
 }
 
 extern "system" fn layout(this: This, out: *mut LayoutOut) -> HRESULT {
+    let c = computer(this);
+    write_layout(&c.desc, c.mips, &c.texture, out)
+}
+
+fn write_layout(desc: &ResourceDesc, mips: u32, texture: &Texture, out: *mut LayoutOut) -> HRESULT {
     if out.is_null() {
         return E_INVALIDARG;
     }
-    let c = computer(this);
     // SAFETY: the caller supplies a full output object; every field is plain data.
     let out = unsafe {
         out.write_bytes(0, 1);
         &mut *out
     };
-    out.size = c.texture.size;
-    out.alignment = c.texture.alignment;
-    out.mips = c.mips;
-    out.planes = c.texture.planes.len() as u32;
-    out.dimension = c.desc.dimension;
-    let depth =
-        c.desc.flags & ALLOW_DEPTH_STENCIL != 0 && (c.texture.planes.len() > 1 || c.mips == 1);
-    for (plane, p) in out.plane.iter_mut().zip(&c.texture.planes) {
+    out.size = texture.size;
+    out.alignment = texture.alignment;
+    out.mips = mips;
+    out.planes = texture.planes.len() as u32;
+    out.dimension = desc.dimension;
+    let depth = desc.flags & ALLOW_DEPTH_STENCIL != 0 && (texture.planes.len() > 1 || mips == 1);
+    for (plane, p) in out.plane.iter_mut().zip(&texture.planes) {
         let l = &p.layout;
         plane.usage = match (p.stencil, depth) {
             (true, _) => 8,
@@ -300,9 +545,9 @@ extern "system" fn layout(this: This, out: *mut LayoutOut) -> HRESULT {
         plane.alignment = l.alignment;
         plane.element_bytes = l.desc.element_bytes;
         plane.standard_mips = l.first_tail_mip;
-        plane.tail_mips = c.mips - l.first_tail_mip;
+        plane.tail_mips = mips - l.first_tail_mip;
         for (i, mip) in plane.mips.iter_mut().take(l.mips.len()).enumerate() {
-            *mip = mip_out(&c.desc, l, i);
+            *mip = mip_out(desc, l, i);
         }
     }
     S_OK
@@ -582,6 +827,19 @@ pub(crate) fn module() -> HleModule {
         exports: vec![
             hle_export!(XGCreateTextureComputer),
             hle_export!(XGSuggestSwizzleMode),
+            hle_export!(XGInitializeLibrary),
+            hle_export!(XGTerminateLibrary),
+            hle_export!(XGSetHardwareVersion),
+            hle_export!(XGEnableExclusiveLocking),
+            hle_export!(XGEnterExclusiveLock),
+            hle_export!(XGLeaveExclusiveLock),
+            hle_export!(XGComputeTexture1DLayout),
+            hle_export!(XGComputeTexture2DLayout),
+            hle_export!(XGComputeTexture3DLayout),
+            hle_export!(XGCreateTexture1DComputer),
+            hle_export!(XGCreateTexture2DComputer),
+            hle_export!(XGCreateTexture3DComputer),
+            hle_export!(XGComputeBufferLayout),
         ],
     }
 }
@@ -589,6 +847,26 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::MutexGuard;
+
+    /// The library keeps process-wide state; tests that touch it take turns.
+    fn serial() -> MutexGuard<'static, ()> {
+        static TEST: Mutex<()> = Mutex::new(());
+        TEST.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn legacy_2d(
+        width: u32,
+        height: u32,
+        mips: u32,
+        array: u32,
+        format: u32,
+        swizzle: u32,
+    ) -> [u32; 13] {
+        [
+            width, height, mips, array, format, 1, 0, 0, 8, 0, 0, swizzle, 0,
+        ]
+    }
 
     fn desc(width: u64, height: u32, mips: u16, format: u32, layout: u32) -> ResourceDesc {
         ResourceDesc {
@@ -762,6 +1040,152 @@ mod tests {
             XGCreateTextureComputer(std::ptr::null(), &mut c),
             E_INVALIDARG
         );
-        assert_eq!(module().exports.len(), 2);
+        assert_eq!(module().exports.len(), 15);
+    }
+
+    #[test]
+    fn legacy_layout_export_matches_the_computer() {
+        // A bare swizzle mode (10) is the legacy spelling of `0x10a`.
+        let d = legacy_2d(256, 256, 0, 1, 98, 10);
+        let mut out = Box::new(LayoutOut::default());
+        assert_eq!(XGComputeTexture2DLayout(d.as_ptr().cast(), &mut *out), S_OK);
+        let c = create(&desc(256, 256, 0, 98, 0x10a));
+        let mut through = Box::new(LayoutOut::default());
+        let get: extern "system" fn(This, *mut LayoutOut) -> HRESULT = slot(c, 2);
+        assert_eq!(get(c, &mut *through), S_OK);
+        assert_eq!(release(c), 0);
+
+        assert_eq!(
+            (out.size, out.alignment, out.mips, out.planes, out.dimension),
+            (
+                through.size,
+                through.alignment,
+                through.mips,
+                through.planes,
+                through.dimension
+            )
+        );
+        let (a, b) = (&out.plane[0], &through.plane[0]);
+        assert_eq!(
+            (a.element_bytes, a.standard_mips, a.tail_mips),
+            (b.element_bytes, b.standard_mips, b.tail_mips)
+        );
+        assert_eq!(
+            (a.mips[0].offset, a.mips[0].pitch_bytes, a.mips[0].in_tail),
+            (b.mips[0].offset, b.mips[0].pitch_bytes, b.mips[0].in_tail)
+        );
+        assert_eq!((a.mips[0].offset, a.mips[0].pitch_bytes), (65536, 1024));
+        assert_eq!((a.mips[1].offset, a.mips[1].in_tail), (32768, 1));
+
+        let zero = legacy_2d(0, 256, 0, 1, 98, 10);
+        assert_eq!(
+            XGComputeTexture2DLayout(zero.as_ptr().cast(), &mut *out),
+            E_INVALIDARG
+        );
+        assert_eq!(
+            XGComputeTexture2DLayout(std::ptr::null(), &mut *out),
+            E_INVALIDARG
+        );
+    }
+
+    #[test]
+    fn legacy_1d_and_3d_descriptors_produce_computers() {
+        type Get = extern "system" fn(This, *mut LayoutOut) -> HRESULT;
+        let mut out = Box::new(LayoutOut::default());
+        let mut c: This = std::ptr::null_mut();
+
+        // `Tex1DDesc`: width, mips, array, format, usage, bind, cpu, misc,
+        // swizzle, pitch. Mode 0 is linear.
+        let one = [64u32, 1, 1, 98, 0, 8, 0, 0, 0, 0];
+        assert_eq!(XGCreateTexture1DComputer(one.as_ptr().cast(), &mut c), S_OK);
+        slot::<Get>(c, 2)(c, &mut *out);
+        assert_eq!((out.dimension, out.mips, out.planes), (2, 1, 1));
+        assert_eq!(out.plane[0].element_bytes, 16);
+        assert_eq!(release(c), 0);
+
+        // `Tex3DDesc`: width, height, depth, mips, format, usage, bind, cpu,
+        // misc, swizzle, pitch. Mips 0 ask for the full chain.
+        let three = [16u32, 16, 16, 0, 98, 0, 8, 0, 0, 24, 0];
+        assert_eq!(
+            XGCreateTexture3DComputer(three.as_ptr().cast(), &mut c),
+            S_OK
+        );
+        slot::<Get>(c, 2)(c, &mut *out);
+        assert_eq!((out.dimension, out.mips, out.planes), (4, 5, 1));
+        assert_eq!(release(c), 0);
+
+        assert_eq!(
+            XGCreateTexture2DComputer(std::ptr::null(), &mut c),
+            E_INVALIDARG
+        );
+        assert_eq!(
+            XGCreateTexture2DComputer(std::ptr::null(), std::ptr::null_mut()),
+            E_INVALIDARG
+        );
+    }
+
+    #[test]
+    fn buffer_layout_reports_size_and_alignment() {
+        let mut out = Box::new(LayoutOut::default());
+        let d = [0x8000u32, 0, 8, 0, 0x0800_0000];
+        assert_eq!(XGComputeBufferLayout(d.as_ptr().cast(), &mut *out), S_OK);
+        assert_eq!(
+            (out.size, out.alignment, out.mips, out.planes, out.dimension),
+            (0x8000, 0x1_0000, 1, 0, 1)
+        );
+
+        let plain = [64u32, 0, 0, 0, 0];
+        assert_eq!(
+            XGComputeBufferLayout(plain.as_ptr().cast(), &mut *out),
+            S_OK
+        );
+        assert_eq!(out.alignment, 4);
+
+        let zero = [0u32, 0, 0, 0, 0];
+        assert_eq!(
+            XGComputeBufferLayout(zero.as_ptr().cast(), &mut *out),
+            E_INVALIDARG
+        );
+        let bind = [64u32, 0, 0x100, 0, 0];
+        assert_eq!(
+            XGComputeBufferLayout(bind.as_ptr().cast(), &mut *out),
+            E_INVALIDARG
+        );
+        let tile_pool = [0x1_0000u32, 0, 0, 0, 0x0400_0000];
+        assert_eq!(
+            XGComputeBufferLayout(tile_pool.as_ptr().cast(), &mut *out),
+            S_OK
+        );
+        assert_eq!(out.alignment, 0x1_0000);
+        let misaligned_pool = [0x8001u32, 0, 0, 0, 0x0400_0000];
+        assert_eq!(
+            XGComputeBufferLayout(misaligned_pool.as_ptr().cast(), &mut *out),
+            E_INVALIDARG
+        );
+        assert_eq!(
+            XGComputeBufferLayout(std::ptr::null(), &mut *out),
+            E_INVALIDARG
+        );
+    }
+
+    #[test]
+    fn library_lifetime_and_exclusive_locking() {
+        let _turn = serial();
+        INITIALIZED.store(false, Ordering::Release);
+        LOCKING.store(false, Ordering::Release);
+        LOCKED.store(false, Ordering::Release);
+
+        assert_eq!(XGInitializeLibrary(), 0);
+        assert_eq!(XGInitializeLibrary(), 1);
+        assert_eq!(XGSetHardwareVersion(4), 1);
+        assert_eq!(XGTerminateLibrary(), 0);
+        assert_eq!(XGTerminateLibrary(), 1);
+
+        XGEnableExclusiveLocking(1);
+        assert_eq!(XGEnterExclusiveLock(), 1);
+        XGLeaveExclusiveLock();
+        XGEnableExclusiveLocking(0);
+        assert_eq!(XGEnterExclusiveLock(), 0);
+        XGLeaveExclusiveLock();
     }
 }

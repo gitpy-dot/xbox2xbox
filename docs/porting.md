@@ -330,3 +330,74 @@ asset-policy checker accepts exactly these blobs (size and git hash), with the
 owner decision of 2026-12-02 recorded in `xtask/src/policy.rs` and AGENTS §2.2.
 The measurement (which export our HLE implements) and all rendering are
 xbox2xbox's own.
+
+## XG layout exports — 2026-12-02
+
+The standalone `xg_xs.dll` exports in `crates/x2x-hle/src/modules/xg.rs` —
+`XGInitializeLibrary`, `XGTerminateLibrary`, `XGSetHardwareVersion`,
+`XGEnableExclusiveLocking`, `XGEnterExclusiveLock`, `XGLeaveExclusiveLock`,
+`XGComputeTexture1DLayout`, `XGComputeTexture2DLayout`,
+`XGComputeTexture3DLayout`, `XGCreateTexture1DComputer`,
+`XGCreateTexture2DComputer`, `XGCreateTexture3DComputer` and
+`XGComputeBufferLayout` — follow the contract of `xg_xs` in
+`omonkeyz/xbox-emulator` (https://github.com/omonkeyz/xbox-emulator, commit
+a618736df799d21d9a565d08893355fc3c96fdf5, GPL-3.0):
+`crates/compat/xg_xs/src/lib.rs`, `layout.rs` and `layout3d.rs`. The ported
+part is the ABI: the legacy 32-bit `Tex1DDesc`/`Tex2DDesc`/`Tex3DDesc` field
+offsets, the bare swizzle-mode convention (0 linear), the full-mip-chain rule,
+the buffer bind/misc masks and 64 KiB tile-pool alignment rule, the library
+lifetime answers and the buffer-layout output shape. Tiling and placement math
+stay in `x2x-formats`; the reference's CMASK/main-blank planes, DCC codecs and
+V4 address equations are not reproduced (recorded in `docs/shortcuts.md`).
+`XGCreateTextureComputerFromDescriptor` (descriptor words) remains pending.
+The tests are synthetic and the port contains no title bytes.
+
+## Single-plane WARP output — 2026-12-04
+
+The two-buffer flip chain, format families, current-buffer selection,
+copy transitions and restoration follow Marvisak and contributors,
+VIctory-7900XTX, commit `014d52dedf837d1ac660a0bd256c4704be9eeb40`,
+`crates/victory-gpu/src/{host,descriptor,queue}.rs` (GPL-3.0-or-later).
+The resource serial, copy-on-write command generations and software-only
+clear diagnostic are local. No title payloads are retained in the repository.
+A bounded WARP run reached 512 successful DXGI calls for matching clears.
+At that checkpoint the queue had accepted 1024 submissions and 4679 direct
+draw calls. Those draws still need translation and execution.
+
+## Console device hardware configuration, placement and driver level — 2026-12-04
+
+Device slots 68 (`HardwareConfiguration` reply), 72 (driver level, accepted
+range 5..=10), 77 (`CreateComponentPlacedResourceX`) and 44
+(`CreatePlacedResourceX`, placement at a GPU address) in
+`crates/x2x-gpu/src/{device,console_resource}.rs` follow the slot numbering
+and contract of `omonkeyz/xbox-emulator`
+(https://github.com/omonkeyz/xbox-emulator, commit
+a618736df799d21d9a565d08893355fc3c96fdf5, GPL-3.0),
+`crates/compat/d3d12_xs/src/console_slots_dev2.rs`,
+`crates/compat/d3d12_xs/src/device_wrap.rs` and
+`crates/compat/xgs-kmd-emu/src/lib.rs`. The ported part is the ABI: the 16-byte
+reply layout (GPU clock in Hz, console type, Xbox One compute units), the
+console-type numbers (Series S 4, Series X 5), the driver-level range, the
+component location block (surface address plus two compression-metadata words)
+and the placed-at-address argument order. All these slots sit at the
+surrounding numbering that projects have already cross-confirmed (41, 48, 70,
+71, 74, 75, 76 match this layer's labels). The GPU clocks are the reference
+project's model, not a measured series value; the posted driver level is
+stored without a KMD behind it, and placement is CPU-only address backing
+(recorded in `docs/shortcuts.md`). Device slot 43 (`GetAdapterLuid`) is the
+standard D3D12 method at that index and reports the console adapter's own LUID
+(`crate::dxgi::console_objects::ADAPTER_LUID`). Tests are synthetic; the port
+contains no title bytes.
+
+## Shared object slots: private data, interface and name — 2026-12-04
+
+Every D3D12.X object table now fills slots 3..6 from one helper
+(`object::d3d12_object`): `GetPrivateData`, `SetPrivateData`,
+`SetPrivateDataInterface`, `SetName`. DXGI objects use the DXGI order
+(`set`, `set-interface`, `get`) through `object::dxgi_object`, matching
+IDXGIObject rather than ID3D12Object; before this change the four console
+DXGI tables left 3..5 as missing slots. The private-data store is the layer's
+own keyed byte map (two-call `MORE_DATA` protocol), `SetName` only logs, and
+`SetPrivateDataInterface` reports success without retaining the interface —
+recorded in `docs/shortcuts.md`. Tests are synthetic and check the ordering on
+the factory object.

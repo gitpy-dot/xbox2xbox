@@ -224,7 +224,7 @@ fn run_cases_on(
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let mut ran = 0;
     for &(label, warp) in devices {
-        let host = match Host::new(warp) {
+        let host = match Host::test_backend(warp) {
             Ok(host) => host,
             Err(e) => {
                 eprintln!("no SM 6.6 {label} device ({e}); skipped");
@@ -2145,7 +2145,7 @@ fn whole_wave_f64_sum_and_cvt_f32_f64() {
     let cases: &[(f64, f32)] = &[(1.25, 5.0), (-0.75, -3.0)];
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     for (label, warp) in [("hardware", false), ("warp", true)] {
-        let Ok(host) = Host::new(warp) else {
+        let Ok(host) = Host::test_backend(warp) else {
             continue;
         };
         let (root, pso) = match host.compute_pipeline(&shader) {

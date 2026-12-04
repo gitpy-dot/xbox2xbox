@@ -465,6 +465,10 @@ pub mod console_objects {
 
     const AMD: u32 = 0x1002;
 
+    /// The one console adapter's LUID, as `DXGI_ADAPTER_DESC` and the device's
+    /// `GetAdapterLuid` report it.
+    pub const ADAPTER_LUID: [u32; 2] = [1, 0];
+
     extern "system" fn adapter_description(_: This, out: *mut AdapterDescription) -> HResult {
         if out.is_null() {
             return E_INVALIDARG;
@@ -486,7 +490,7 @@ pub mod console_objects {
             dedicated_video_memory: gpu_optimal,
             dedicated_system_memory: 0,
             shared_system_memory: standard,
-            luid: [1, 0],
+            luid: ADAPTER_LUID,
         };
         // SAFETY: checked non-null; the title passes room for the description.
         unsafe { out.write(description) };
@@ -608,7 +612,10 @@ pub mod console_objects {
 
     /// IUnknown 3, object 4, device 5 + 2 + 3.
     static DEVICE_FUNCTIONS: Table<32> = {
-        let mut functions = object::missing_table::<{ ObjectKind::DxgiDevice.index() }, 32>();
+        let mut functions = object::dxgi_object(object::missing_table::<
+            { ObjectKind::DxgiDevice.index() },
+            32,
+        >());
         functions[0] = device_query as *const ();
         functions[6] = device_parent as *const (); // 0x30
         functions[7] = device_adapter as *const (); // 0x38
@@ -617,7 +624,8 @@ pub mod console_objects {
 
     /// IUnknown 3, object 4, adapter 3 + 1 + 1.
     static ADAPTER_FUNCTIONS: Table<24> = {
-        let mut functions = object::missing_table::<{ ObjectKind::Adapter.index() }, 24>();
+        let mut functions =
+            object::dxgi_object(object::missing_table::<{ ObjectKind::Adapter.index() }, 24>());
         functions[0] = adapter_query as *const ();
         functions[6] = adapter_parent as *const (); // 0x30
         functions[7] = adapter_outputs as *const (); // 0x38
@@ -627,7 +635,8 @@ pub mod console_objects {
 
     /// IUnknown 3, object 4, factory 5 + 2 + 11.
     static FACTORY_FUNCTIONS: Table<32> = {
-        let mut functions = object::missing_table::<{ ObjectKind::Factory.index() }, 32>();
+        let mut functions =
+            object::dxgi_object(object::missing_table::<{ ObjectKind::Factory.index() }, 32>());
         functions[0] = factory_query as *const ();
         functions[7] = factory_adapters as *const (); // 0x38
         functions[12] = factory_adapters as *const (); // 0x60, the same for version 1
@@ -636,7 +645,8 @@ pub mod console_objects {
 
     /// IUnknown 3, object 4, output 15 (12 as on PC, then 3 console ones).
     static OUTPUT_FUNCTIONS: Table<32> = {
-        let mut functions = object::missing_table::<{ ObjectKind::Output.index() }, 32>();
+        let mut functions =
+            object::dxgi_object(object::missing_table::<{ ObjectKind::Output.index() }, 32>());
         functions[0] = output_query as *const ();
         functions[6] = output_parent as *const (); // 0x30
         functions[21] = modes as *const (); // 0xa8
@@ -755,6 +765,49 @@ pub mod console_objects {
             for bad in ["", "1920", "x", "0x0", "639x720", "7681x720", "1920x359"] {
                 assert_eq!(parse_display_size(Some(bad)), (3840, 2160), "{bad:?}");
             }
+        }
+
+        #[test]
+        fn private_data_slots_follow_the_dxgi_order() {
+            type SetData = extern "system" fn(This, *const Iid, u32, *const u8) -> HResult;
+            type SetInterface = extern "system" fn(This, *const Iid, This) -> HResult;
+            type GetData = extern "system" fn(This, *const Iid, *mut u32, *mut u8) -> HResult;
+
+            let object = &FACTORY_OBJECT;
+            let id = guid(0x1234_5678, 0x9abc, 0xdef0, [1, 2, 3, 4, 5, 6, 7, 8]);
+            let value = 0x1234_5678_u32.to_ne_bytes();
+
+            assert_eq!(
+                slot::<SetInterface>(object, 0x20)(object, &id, std::ptr::null_mut()),
+                S_OK
+            );
+            assert_eq!(
+                slot::<SetData>(object, 0x18)(object, &id, 4, value.as_ptr()),
+                S_OK
+            );
+            let mut size = 0_u32;
+            let mut out = [0_u8; 4];
+            assert_eq!(
+                slot::<GetData>(object, 0x28)(object, &id, &mut size, out.as_mut_ptr()),
+                MORE_DATA
+            );
+            assert_eq!(size, 4);
+            assert_eq!(
+                slot::<GetData>(object, 0x28)(object, &id, &mut size, out.as_mut_ptr()),
+                S_OK
+            );
+            assert_eq!((size, out), (4, value));
+            let mut other = 0_u32;
+            assert_eq!(
+                slot::<GetData>(object, 0x28)(
+                    object,
+                    &guid(0, 0, 0, [0; 8]),
+                    &mut other,
+                    std::ptr::null_mut()
+                ),
+                NOT_FOUND
+            );
+            assert_eq!(other, 0);
         }
 
         #[test]

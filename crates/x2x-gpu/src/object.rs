@@ -243,8 +243,24 @@ extern "system" fn set_private_data(
 pub(crate) const fn d3d12_object<const N: usize>(mut f: [*const (); N]) -> [*const (); N] {
     f[3] = get_private_data as *const (); // 0x18
     f[4] = set_private_data as *const (); // 0x20
+    f[5] = set_private_data_interface as *const (); // 0x28
     f[6] = set_name as *const (); // 0x30
     f
+}
+
+/// Fills the shared DXGI object slots, whose private-data order differs from
+/// D3D12: set, set-interface, get.
+pub(crate) const fn dxgi_object<const N: usize>(mut f: [*const (); N]) -> [*const (); N] {
+    f[3] = set_private_data as *const (); // 0x18
+    f[4] = set_private_data_interface as *const (); // 0x20
+    f[5] = get_private_data as *const (); // 0x28
+    f
+}
+
+/// DXGI objects accept an interface association and report success; no DXGI
+/// method here reads it back, so the association is not retained.
+extern "system" fn set_private_data_interface(_: This, _id: *const Iid, _data: This) -> HResult {
+    S_OK
 }
 
 /// Names only reach our log, as there is no debug object yet.

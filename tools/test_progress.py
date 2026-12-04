@@ -146,13 +146,22 @@ class GpuProgressTests(unittest.TestCase):
 
 
 class GameProgressTests(unittest.TestCase):
-    def test_widget_lists_each_title_at_zero(self):
-        body, height = progress.game_progress(1000, 0)
+    def test_widget_shows_each_title_with_its_checklist_percentage(self):
+        games = [("A", [("closed", "crate/src/a.rs#L1"), ("open", None)], True),
+                 ("B", [("open", None)], False)]
+        body, height = progress.game_progress(1000, 0, 0, progress.title_bars(games))
         svg = "\n".join(body)
-        for name, _ in progress.GAMES:
+        for name in ("A", "B"):
             self.assertIn(name, svg)
-        self.assertEqual(svg.count(">0%</text>"), len(progress.GAMES))
+        self.assertIn(">50%</text>", svg)
+        self.assertIn(">0%</text>", svg)
         self.assertGreater(height, 0)
+
+    def test_gta_vi_opens_its_package_drive_through_a_linked_test(self):
+        games = {name: (tasks, accepted) for name, tasks, accepted in progress.title_tasks(progress.ROOT)}
+        tasks, accepted = games["GTA VI"]
+        self.assertEqual((sum(evidence is not None for _, evidence in tasks), len(tasks), accepted),
+                         (1, 10, False))
 
 
 class PartialStateTests(unittest.TestCase):
@@ -190,7 +199,7 @@ class BadgeMetricTests(unittest.TestCase):
         self.assertEqual(progress.parity_metric(subsystems), {"done": 2, "total": 3, "percent": 66.67})
 
     def test_titles_badge_counts_titles_with_an_accepted_run(self):
-        self.assertEqual(progress.titles_metric([("A", 0), ("B", 40)]),
+        self.assertEqual(progress.titles_metric([("A", [], False), ("B", [("x", "y")], True)]),
                          {"done": 1, "total": 2, "percent": 50.0})
 
 

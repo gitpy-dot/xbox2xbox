@@ -65,7 +65,10 @@ WIRE = re.compile(r"\b[A-Za-z_]\w*\[(\d+)\]\s*=\s*([A-Za-z_][\w:]*)\s+as\s+\*con
 METHOD_ARRAY = re.compile(r"const (\w+): \[\(usize, \*const \(\)\); \d+\] = \[(.*?)\];", re.S)
 ARRAY_WIRE = re.compile(r"\(\s*([^,()]+?)\s*,\s*([A-Za-z_][\w:]*)\s+as\s+\*const\s*\(\s*\)\s*\)")
 BASE_SLOTS = {1: "add_ref", 2: "release"}
-OBJECT_SLOTS = {3: "get_private_data", 4: "set_private_data", 6: "set_name"}
+OBJECT_SLOTS = {3: "get_private_data", 4: "set_private_data", 5: "set_private_data_interface",
+                6: "set_name"}
+DXGI_OBJECT_SLOTS = {3: "set_private_data", 4: "set_private_data_interface",
+                     5: "get_private_data"}
 KIND_PREFIXES = {
     "dxgidevice": "dxgi_device",
     "descriptorheap": "descriptor_heap",
@@ -84,9 +87,38 @@ REPORT_ROWS = 100
 PANEL_WIDTH, GAP, MAP_HEIGHT, HEADER = 495, 10, 280, 30
 CONSOLE_HEIGHT = 320
 MODULE_TIERS = ("Large modules", "Medium modules", "Small modules")
-# One bar per title. A title stays at 0 until a run of it is accepted, so these
-# percentages move only on evidence, never on code size.
-GAMES = (("GTA VI", 0), ("Minecraft Preview", 0))
+# One bar per title. A bar counts the title's checklist steps that carry a
+# linked test in the measured branch, so it moves on evidence, never on code
+# size. A step closes only with a test; the titles badge counts a title as
+# running only once an accepted run is recorded (last field), so the checklist
+# can fill without claiming that the title runs.
+GAMES = (
+    ("GTA VI", (
+        ("Serve the package drive G: the title opens its files from",
+         "x2x-hle/src/modules/files.rs", "rewrites_only_paths_on_mounted_drives"),
+        ("Identify the retail build from its executable hash and CodeView GUID",),
+        ("Read the startup archive header before the title starts",),
+        ("Reach the accessibility, language, settings and legal screens",),
+        ("Play the intro video with synchronized audio",),
+        ("Show the start screen, profile and saves",),
+        ("Load into the world without a device loss",),
+        ("Draw and present the street scene",),
+        ("Run the world on a 6-8 GB VRAM card at 1080p",),
+        ("Record an accepted run on the target hardware",),
+    ), False),
+    ("Minecraft Preview", (
+        ("Identify the preview build from its executable hash and CodeView GUID",),
+        ("Read the startup archive header before the title starts",),
+        ("Reach the title's first screens",),
+        ("Show the start screen and profile",),
+        ("Create or load a world",),
+        ("Render the world without a device loss",),
+        ("Stream terrain textures without late arrivals",),
+        ("Play game audio through the title's path",),
+        ("Run the world with a controller the title accepts",),
+        ("Record an accepted run on the target hardware",),
+    ), False),
+)
 GRID_COLUMNS, GRID_ROW = 12, 28
 LEGEND_HEIGHT = 18
 DONE_COLOR, PARTIAL_COLOR, TODO_COLOR, BORDER, TEXT = "#2ea043", "#dfb317", "#6e7681", "#0d1117", "#ffffff"
@@ -572,7 +604,9 @@ def collect_gpu():
                 kind = KIND_PREFIXES.get(raw_kind, raw_kind)
                 block = declaration_block(masked, builder.start())
                 base = dict(BASE_SLOTS)
-                if "d3d12_object(" in block:
+                if "dxgi_object(" in block:
+                    base.update(DXGI_OBJECT_SLOTS)
+                elif "d3d12_object(" in block:
                     base.update(OBJECT_SLOTS)
                 slots = {slot: (True, label) for slot, label in base.items() if slot < capacity}
 
@@ -805,12 +839,24 @@ def tile_grid(title, data, top):
     return parts, HEADER + LEGEND_HEIGHT + -(-len(groups) // GRID_COLUMNS) * GRID_ROW
 
 
-def game_progress(width, top, x=0):
+def title_bars(games):
+    """(name, done, total, accepted) for every title's checklist."""
+    bars = []
+    for name, tasks, accepted in games:
+        done = sum(evidence is not None for _, evidence in tasks)
+        bars.append((name, done, len(tasks), accepted))
+    return bars
+
+
+def game_progress(width, top, x=0, bars=None):
     """One labelled bar per title, under Medium modules and above GFX10."""
+    if bars is None:
+        bars = [(name, 0, len(items), accepted) for name, items, accepted in GAMES]
     row = 24
-    parts = [f'<desc>{escape(", ".join(f"{name} {percent}%" for name, percent in GAMES))}</desc>',
+    percentages = [100 * done / total if total else 0 for _, done, total, _ in bars]
+    parts = [f'<desc>{escape(", ".join(f"{name} {percent:g}%" for (name, *_), percent in zip(bars, percentages)))}</desc>',
              plain_text(x + 4, top + 20, "Game progress", 18)]
-    for index, (name, percent) in enumerate(GAMES):
+    for index, ((name, _, _, _), percent) in enumerate(zip(bars, percentages)):
         y = top + HEADER + index * row
         left, right = x + 170, x + width - 60
         parts.extend([plain_text(x + 16, y + 12, name, 14),
@@ -818,10 +864,10 @@ def game_progress(width, top, x=0):
         if percent:
             parts.append(rect(left, y + 4, (right - left) * percent / 100, 10, DONE_COLOR, 0))
         parts.append(plain_text(x + width - 16, y + 13, f"{percent:g}%", 14, "end"))
-    return parts, HEADER + row * len(GAMES) + 4
+    return parts, HEADER + row * len(bars) + 4
 
 
-def render(exports, shaders, gpu, console, subsystems, performance):
+def render(exports, shaders, gpu, console, subsystems, performance, games=None):
     width, row = 2 * PANEL_WIDTH + GAP, HEADER + LEGEND_HEIGHT + MAP_HEIGHT
     tiers = module_tiers(exports)
     bars, top = subsystem_bars(subsystems, width)
@@ -844,7 +890,8 @@ def render(exports, shaders, gpu, console, subsystems, performance):
         top += height + 10
     parts, _ = treemap("GFX10 opcodes decoded", shaders, 0, top)
     body += parts
-    games, height = game_progress(PANEL_WIDTH, top, PANEL_WIDTH + GAP)
+    games, height = game_progress(PANEL_WIDTH, top, PANEL_WIDTH + GAP,
+                                  title_bars(games) if games is not None else None)
     body += games
     top += max(row, height)
     parts, _ = treemap("D3D12.X methods", gpu, 0, top)
@@ -897,23 +944,31 @@ def names_list(title, names):
             f"<p><code>{escape(', '.join(names))}</code></p></details>")
 
 
+def test_evidence(root, test):
+    """The source link of a named test, or None when the branch lacks it."""
+    path = Path("crates") / test[0]
+    source = root / path
+    if not source.is_file():
+        return None
+    pattern = rf"^\s*#\[test\]\s+fn {re.escape(test[1])}\s*\("
+    content = source.read_text(encoding="utf-8")
+    match = re.search(pattern, content, re.M)
+    if not match:
+        return None
+    line = content.count("\n", 0, match.end()) + 1
+    return f"{SOURCE}/{path.as_posix()}#L{line}"
+
+
 def subsystem_tasks(root):
     for label, parity, goals in SUBSYSTEMS:
-        tasks = []
-        for title, *test in parity:
-            evidence = None
-            if test:
-                path = Path("crates") / test[0]
-                source = root / path
-                if source.is_file():
-                    pattern = rf"^\s*#\[test\]\s+fn {re.escape(test[1])}\s*\("
-                    content = source.read_text(encoding="utf-8")
-                    match = re.search(pattern, content, re.M)
-                    if match:
-                        line = content.count("\n", 0, match.end()) + 1
-                        evidence = f"{SOURCE}/{path.as_posix()}#L{line}"
-            tasks.append((title, evidence))
+        tasks = [(title, test_evidence(root, test) if test else None) for title, *test in parity]
         yield label, tasks, goals
+
+
+def title_tasks(root):
+    for name, checklist, accepted in GAMES:
+        tasks = [(title, test_evidence(root, test) if test else None) for title, *test in checklist]
+        yield name, tasks, accepted
 
 
 def subsystem_bars(subsystems, width):
@@ -1049,7 +1104,25 @@ def performance_details(history):
     return "\n".join([*parts, "</section>"])
 
 
-def page(exports, shaders, gpu, console, subsystems, performance):
+def title_details(games):
+    sections = ['<section id="titles"><h2>Game progress</h2>',
+                '<p>Each bar counts a title\'s checklist steps that carry a linked test in this branch. '
+                'A step closes only with a test; the titles badge counts a title as running only when an '
+                'accepted run is recorded, so a filled checklist never claims that the title runs.</p>']
+    for name, tasks, accepted in games:
+        done = sum(evidence is not None for _, evidence in tasks)
+        sections.append(f"<details><summary>{escape(name)} ({done}/{len(tasks)})</summary><ul>")
+        for title, evidence in tasks:
+            status = f'<a href="{escape(evidence)}">Test coverage</a>' if evidence else "Awaiting evidence"
+            sections.append(f"<li>{escape(title)} — {status}</li>")
+        state = "accepted run recorded" if accepted else "no accepted run yet"
+        sections.append(f"</ul><p>{state}</p></details>")
+    return "\n".join([*sections, "</section>"])
+
+
+def page(exports, shaders, gpu, console, subsystems, performance, games=None):
+    if games is None:
+        games = list(title_tasks(ROOT))
     missing = sorted(name for group in shaders["groups"] for name in group["todo_names"])
     ref = escape(os.environ.get("X2X_PROGRESS_REF", "main"))
     analysed = ", ".join(console_title_usage()[1])
@@ -1069,6 +1142,7 @@ def page(exports, shaders, gpu, console, subsystems, performance):
         'after relevant pushes, daily, and when the Pages workflow is run manually. '
         'Raw numbers: <a href="progress.json">progress.json</a>. <a href="history.html">Progress history</a> (one point per day).</p>',
         subsystem_details(subsystems),
+        title_details(games),
         performance_details(performance),
         table("HLE exports", "Module", exports),
         '<p>The total is the reference layer\'s declared console API surface '
@@ -1137,12 +1211,13 @@ def parity_metric(subsystems):
 
 
 def titles_metric(games):
-    running = sum(percent > 0 for _, percent in games)
+    running = sum(accepted for _, _, accepted in games)
     return {"done": running, "total": len(games), "percent": round(100 * running / len(games), 2) if games else 0}
 
 
 def write_site(output, exports, shaders, gpu, console, root):
     performance = load_performance(root)
+    games = list(title_tasks(root))
     output.mkdir(parents=True, exist_ok=True)
     require_distinct_reports(output)
     (output / "progress.json").write_text(json.dumps(site_data(exports, shaders, gpu, console), indent=2), encoding="utf-8")
@@ -1154,11 +1229,11 @@ def write_site(output, exports, shaders, gpu, console, root):
     parity = parity_metric(subsystems)
     (output / "badge-parity.svg").write_text(
         badge("parity items", parity, f'{parity["done"]}/{parity["total"]}'), encoding="utf-8")
-    titles = titles_metric(GAMES)
+    titles = titles_metric(games)
     (output / "badge-titles.svg").write_text(
         badge("titles running", titles, f'{titles["done"]}/{titles["total"]}'), encoding="utf-8")
-    (output / "progress.svg").write_text(render(exports, shaders, gpu, console, subsystems, performance) + "\n", encoding="utf-8")
-    (output / "progress.html").write_text(page(exports, shaders, gpu, console, subsystems, performance), encoding="utf-8")
+    (output / "progress.svg").write_text(render(exports, shaders, gpu, console, subsystems, performance, games) + "\n", encoding="utf-8")
+    (output / "progress.html").write_text(page(exports, shaders, gpu, console, subsystems, performance, games), encoding="utf-8")
     (output / "index.html").write_text(
         '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
         '<meta http-equiv="refresh" content="0; url=progress.html"><title>xbox2xbox</title></head>'

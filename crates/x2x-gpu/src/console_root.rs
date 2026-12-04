@@ -180,7 +180,7 @@ static FUNCTIONS: Table<24> = {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::object::{E_NOTIMPL, S_OK};
+    use crate::object::S_OK;
     use crate::root::RootSignature as CpuRootSignature;
 
     const OTHER_IID: Iid = object::guid(0x5a5a_5a5a, 0x5a5a, 0x5a5a, [0x5a; 8]);
@@ -259,8 +259,12 @@ mod tests {
         assert_eq!(FUNCTIONS.0[7], object::parent_device as *const ());
 
         let this = created(&ROOT_SIGNATURE_IIDS[0]);
-        let missing: extern "system" fn() -> HResult = object::slot(this, 0x28);
-        assert_eq!(missing(), E_NOTIMPL);
+        let set_interface: extern "system" fn(This, *const Iid, This) -> HResult =
+            object::slot(this, 0x28);
+        assert_eq!(
+            set_interface(this, std::ptr::null(), std::ptr::null_mut()),
+            S_OK
+        );
         let set_name: extern "system" fn(This, *const u16) -> HResult = object::slot(this, 0x30);
         assert_eq!(set_name(this, std::ptr::null()), S_OK);
         let get_device: extern "system" fn(This, *const Iid, *mut This) -> HResult =

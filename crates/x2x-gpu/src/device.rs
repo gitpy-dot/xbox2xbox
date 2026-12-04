@@ -10,7 +10,7 @@
 
 use std::ffi::c_void;
 use std::mem::size_of;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::object::{
     self, E_INVALIDARG, E_NOINTERFACE, HResult, Iid, Object, S_FALSE, S_OK, Table, This,
@@ -354,6 +354,80 @@ fn user_space() -> (u64, u64) {
     }
 }
 
+/// The 16-byte reply of device slot 68, the console's GPU hardware
+/// configuration IOCTL (`0x7900c1fc`) as the runtime reads it: GPU clock in
+/// Hz, console type, and — on Xbox One only — compute units, which Scarlett
+/// leaves zero.
+///
+/// Layout and values follow `omonkeyz/xbox-emulator`'s
+/// `console_slots_dev2::console_info` and `xgs_kmd_emu::gpu_reply`
+/// (GPL-3.0, commit `a618736`); the GPU clocks are that project's model.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HardwareConfiguration {
+    pub clock_hz: u64,
+    pub console_type: u32,
+    pub reserved: u32,
+}
+const _: () = assert!(size_of::<HardwareConfiguration>() == 0x10);
+
+/// Console type numbers reported at word 2 of the hardware configuration.
+const CONSOLE_TYPE_SERIES_S: u32 = 4;
+const CONSOLE_TYPE_SERIES_X: u32 = 5;
+
+const fn hardware_configuration(console: crate::console::Console) -> HardwareConfiguration {
+    match console {
+        crate::console::Console::SeriesX => HardwareConfiguration {
+            clock_hz: 1_825_000_000,
+            console_type: CONSOLE_TYPE_SERIES_X,
+            reserved: 0,
+        },
+        crate::console::Console::SeriesS => HardwareConfiguration {
+            clock_hz: 1_563_000_000,
+            console_type: CONSOLE_TYPE_SERIES_S,
+            reserved: 0,
+        },
+    }
+}
+
+/// Device slot 68: fill in the console's GPU hardware configuration.
+extern "system" fn console_info(_: This, out: *mut HardwareConfiguration) -> HResult {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: the title supplies a writable 16-byte block.
+    unsafe { out.write_unaligned(hardware_configuration(crate::console::current())) };
+    S_OK
+}
+
+/// The driver level the title last posted through device slot 72.
+static DRIVER_LEVEL: AtomicU32 = AtomicU32::new(0);
+
+/// Device slot 72: post the driver level. The console KMD accepts 5..=10 and
+/// rejects anything else with `E_INVALIDARG`.
+extern "system" fn set_driver_level(_: This, level: u32) -> HResult {
+    if !(5..=10).contains(&level) {
+        return E_INVALIDARG;
+    }
+    DRIVER_LEVEL.store(level, Ordering::Release);
+    S_OK
+}
+
+/// The last accepted driver level, or `None` before the title posts one.
+pub fn driver_level() -> Option<u32> {
+    let level = DRIVER_LEVEL.load(Ordering::Acquire);
+    (level != 0).then_some(level)
+}
+
+/// Device slot 43: the LUID of the one console adapter, identical to the one
+/// its DXGI adapter description carries.
+extern "system" fn adapter_luid(_: This, out: *mut [u32; 2]) {
+    if !out.is_null() {
+        // SAFETY: the title supplies an 8-byte LUID output.
+        unsafe { out.write_unaligned(crate::dxgi::console_objects::ADAPTER_LUID) };
+    }
+}
+
 /// Room beyond all known device levels makes newer title calls fail safely.
 static FUNCTIONS: Table<160> = {
     let mut functions = object::d3d12_object(object::missing_table::<{ object::DEVICE }, 160>());
@@ -386,16 +460,21 @@ static FUNCTIONS: Table<160> = {
     functions[38] = crate::console_resource::copyable_footprints as *const ();
     functions[39] = crate::console_query::create as *const ();
     functions[41] = crate::console_signature::create as *const ();
+    functions[43] = adapter_luid as *const (); // 0x158
+    functions[44] = crate::console_resource::create_placed_at_address as *const (); // 0x160
     functions[48] = crate::console_queue::create_x as *const ();
     functions[61] = crate::console_descriptor::create_sampler_x as *const ();
     functions[62] = crate::console_pipeline::create_compute_x as *const (); // 0x1f0
+    functions[68] = console_info as *const (); // 0x220 hardware configuration
     functions[69] = object::ignore as *const (); // 0x228 debug error filter
     functions[70] = crate::console_descriptor::create_placed_srv as *const ();
     functions[71] = crate::console_descriptor::create_placed_uav as *const ();
+    functions[72] = set_driver_level as *const (); // 0x240 driver level
     functions[73] = crate::console_list::create_list_x as *const ();
     functions[74] = crate::console_resource::register_page_pool as *const ();
     functions[75] = crate::console_resource::unregister_page_pool as *const ();
     functions[76] = crate::console_resource::create_committed as *const ();
+    functions[77] = crate::console_resource::create_component_placed as *const ();
     functions[78] = crate::frame::set_interval as *const (); // 0x270
     functions[79] = crate::frame::schedule as *const (); // 0x278
     functions[80] = crate::frame::wait as *const (); // 0x280
@@ -979,7 +1058,8 @@ mod tests {
         for index in 5..FUNCTIONS.0.len() {
             if matches!(
                 index,
-                6 | 7
+                5 | 6
+                    | 7
                     | 8
                     | 9
                     | 10
@@ -1007,16 +1087,21 @@ mod tests {
                     | 38
                     | 39
                     | 41
+                    | 43
+                    | 44
                     | 48
                     | 61
                     | 62
+                    | 68
                     | 69
                     | 70
                     | 71
+                    | 72
                     | 73
                     | 74
                     | 75
                     | 76
+                    | 77
                     | 78
                     | 79
                     | 80
@@ -1173,5 +1258,58 @@ mod tests {
             configure_virtual_memory(std::ptr::null_mut()),
             object::E_INVALIDARG
         );
+    }
+
+    #[test]
+    fn hardware_configuration_reports_the_selected_console() {
+        assert_eq!(
+            hardware_configuration(crate::console::Console::SeriesX),
+            HardwareConfiguration {
+                clock_hz: 1_825_000_000,
+                console_type: 5,
+                reserved: 0,
+            }
+        );
+        assert_eq!(
+            hardware_configuration(crate::console::Console::SeriesS),
+            HardwareConfiguration {
+                clock_hz: 1_563_000_000,
+                console_type: 4,
+                reserved: 0,
+            }
+        );
+        type ConsoleInfo = extern "system" fn(This, *mut HardwareConfiguration) -> HResult;
+        let info: ConsoleInfo = object::slot(device(), 0x220);
+        let mut out = HardwareConfiguration {
+            clock_hz: u64::MAX,
+            console_type: u32::MAX,
+            reserved: u32::MAX,
+        };
+        assert_eq!(info(device(), &raw mut out), S_OK);
+        assert_eq!(out, hardware_configuration(crate::console::current()));
+        assert_eq!(info(device(), std::ptr::null_mut()), E_INVALIDARG);
+    }
+
+    #[test]
+    fn adapter_luid_matches_the_console_dxgi_adapter() {
+        type AdapterLuid = extern "system" fn(This, *mut [u32; 2]);
+        let luid: AdapterLuid = object::slot(device(), 0x158);
+        let mut out = [u32::MAX; 2];
+        luid(device(), &mut out);
+        assert_eq!(out, crate::dxgi::console_objects::ADAPTER_LUID);
+        luid(device(), std::ptr::null_mut());
+    }
+
+    #[test]
+    fn driver_level_accepts_five_through_ten_and_keeps_the_last_value() {
+        type DriverLevel = extern "system" fn(This, u32) -> HResult;
+        let post: DriverLevel = object::slot(device(), 0x240);
+        for rejected in [0, 4, 11, u32::MAX] {
+            assert_eq!(post(device(), rejected), E_INVALIDARG);
+        }
+        for accepted in 5..=10 {
+            assert_eq!(post(device(), accepted), S_OK);
+            assert_eq!(driver_level(), Some(accepted));
+        }
     }
 }

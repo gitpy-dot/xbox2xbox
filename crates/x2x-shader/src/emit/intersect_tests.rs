@@ -552,7 +552,7 @@ fn run(wide: bool, descriptor: Descriptor, pointers: u64, sort: bool) {
         .unwrap_or_else(|e| e.into_inner());
     let mut ran = 0;
     for (label, warp) in [("hardware", false), ("warp", true)] {
-        let Ok(host) = Host::new(warp) else {
+        let Ok(host) = Host::test_backend(warp) else {
             eprintln!("no SM 6.6 {label} device; skipped");
             continue;
         };
@@ -754,7 +754,7 @@ fn a_picked_views_address_comes_from_the_hosts_table() {
         .unwrap_or_else(|e| e.into_inner());
     let mut ran = 0;
     for (label, warp) in [("hardware", false), ("warp", true)] {
-        let Ok(host) = Host::new(warp) else {
+        let Ok(host) = Host::test_backend(warp) else {
             eprintln!("no SM 6.6 {label} device; skipped");
             continue;
         };
@@ -848,7 +848,7 @@ fn mask_operations_on_a_joined_number_give_the_number() {
     // lanes (its wave operations), which WARP does not take.
     let mut ran = 0;
     for (label, warp) in [("hardware", false)] {
-        let Ok(host) = Host::new(warp) else {
+        let Ok(host) = Host::test_backend(warp) else {
             eprintln!("no SM 6.6 {label} device; skipped");
             continue;
         };

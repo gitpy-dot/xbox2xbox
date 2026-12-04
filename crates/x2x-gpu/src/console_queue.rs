@@ -4,7 +4,7 @@
 //! The raw ABI and vtable layouts are ported from VIctory-7900XTX's
 //! `victory-gpu::queue` (Marvisak and contributors) under GPL-3.0-or-later.
 //! Original authorship and copyright remain with the original authors.
-//! Submissions are ordered here but are not sent to a host GPU.
+//! Only full base-plane clears reach the optional WARP presenter.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::collections::BTreeMap;
@@ -61,15 +61,83 @@ pub(crate) struct QueueDescX {
 #[derive(Debug)]
 enum Held {
     Wait(usize, u64),
-    Submit(Vec<usize>),
+    Submit(Submission),
     Signal(usize, u64),
+}
+
+#[derive(Debug)]
+struct Submission {
+    lists: Vec<usize>,
+    commands: Vec<Arc<Vec<crate::console_list::Command>>>,
+}
+
+impl Submission {
+    fn capture(lists: &[This]) -> Self {
+        Self {
+            lists: lists.iter().map(|list| *list as usize).collect(),
+            commands: lists
+                .iter()
+                .filter_map(|list| crate::console_list::submitted(*list))
+                .collect(),
+        }
+    }
+
+    fn run(self, state: &QueueState) {
+        state.unknown.fetch_add(
+            (self.lists.len() - self.commands.len()) as u64,
+            Ordering::Relaxed,
+        );
+        for commands in &self.commands {
+            if commands.is_empty() {
+                state.empty.fetch_add(1, Ordering::Relaxed);
+            }
+            state
+                .commands
+                .fetch_add(commands.len() as u64, Ordering::Relaxed);
+            let draws = commands
+                .iter()
+                .filter(|c| matches!(c.name, "draw" | "draw_indexed"))
+                .count();
+            state.draws.fetch_add(draws as u64, Ordering::Relaxed);
+            #[cfg(windows)]
+            if crate::warp_output::enabled() {
+                let mut clears = lock(&state.clears);
+                for c in commands.iter().filter(|c| c.slot == 52 && c.args[5] != 0) {
+                    let [_, ab, cd, _, _, id, ..] = c.args;
+                    clears.insert(
+                        id,
+                        [ab as u32, (ab >> 32) as u32, cd as u32, (cd >> 32) as u32],
+                    );
+                }
+            }
+            if tracing::enabled!(tracing::Level::DEBUG) && !commands.is_empty() {
+                let mut counts = BTreeMap::new();
+                for command in commands.iter() {
+                    *counts.entry(command.name).or_insert(0usize) += 1;
+                }
+                tracing::debug!(?counts, "submitted command mix");
+            }
+        }
+        *lock(&state.last_submission) = self.lists;
+        state.submissions.fetch_add(1, Ordering::Release);
+    }
 }
 
 #[derive(Debug, Default)]
 struct QueueState {
     desc: QueueDesc,
     held: Mutex<Vec<Held>>,
+    /// Set by the console `Suspend` and cleared by `Resume`. Submission is
+    /// recording-only and runs on the title's thread, so the flag records the
+    /// title's intent without deferring work (docs/shortcuts.md).
+    suspended: AtomicBool,
     submissions: AtomicU64,
+    empty: AtomicU64,
+    unknown: AtomicU64,
+    commands: AtomicU64,
+    draws: AtomicU64,
+    #[cfg(windows)]
+    clears: Mutex<BTreeMap<u64, [u32; 4]>>,
     last_submission: Mutex<Vec<usize>>,
 }
 
@@ -137,8 +205,7 @@ pub(crate) fn release_held(force: bool) {
                 match action {
                     Held::Wait(..) => {}
                     Held::Submit(lists) => {
-                        state.submissions.fetch_add(1, Ordering::Release);
-                        *lock(&state.last_submission) = lists;
+                        lists.run(&state);
                     }
                     Held::Signal(fence, value) => {
                         let _ = crate::console_fence::signal(fence as This, value);
@@ -233,19 +300,16 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
         tracing::warn!(count, "null command list in a queue submission");
         return;
     }
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if count != 0 && !WARNED.swap(true, Ordering::Relaxed) {
+        tracing::warn!(count, "command submission entered the CPU queue");
+    }
     let state = &queue(this).state;
     let mut held = lock(&state.held);
     if held.is_empty() {
-        state.submissions.fetch_add(1, Ordering::Release);
-        *lock(&state.last_submission) = lists.iter().map(|list| *list as usize).collect();
-        static WARNED: AtomicBool = AtomicBool::new(false);
-        if !WARNED.swap(true, Ordering::Relaxed) {
-            tracing::warn!(count, "command submission ordered without a host GPU");
-        }
+        Submission::capture(lists).run(state);
     } else {
-        held.push(Held::Submit(
-            lists.iter().map(|list| *list as usize).collect(),
-        ));
+        held.push(Held::Submit(Submission::capture(lists)));
         drop(held);
         remember_waiting(this, state);
         release_held(false);
@@ -377,6 +441,24 @@ extern "system" fn timestamp_frequency(_: This, out: *mut u64) -> HResult {
     S_OK
 }
 
+/// Console queue `Suspend` at base slot 21 (0xb8 in newer queues). The
+/// console stops processing work submitted to a suspended queue until
+/// `Resume`; this layer records the state only (docs/shortcuts.md).
+extern "system" fn suspend(this: This) -> HResult {
+    if !queue(this).state.suspended.swap(true, Ordering::AcqRel) {
+        tracing::debug!("queue suspended");
+    }
+    S_OK
+}
+
+extern "system" fn resume(this: This) -> HResult {
+    if queue(this).state.suspended.swap(false, Ordering::AcqRel) {
+        tracing::debug!("queue resumed");
+    }
+    release_held(false);
+    S_OK
+}
+
 extern "system" fn desc(this: This, out: *mut QueueDesc) {
     if !out.is_null() {
         // SAFETY: checked non-null; the title supplies room for the description.
@@ -408,13 +490,59 @@ extern "system" fn present(
         }
     }
     release_held(true);
-    let _ = this;
     static PRESENTS: AtomicU64 = AtomicU64::new(0);
-    PRESENTS.fetch_add(1, Ordering::Relaxed);
+    let frame = PRESENTS.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    if frame.is_power_of_two() {
+        let state = &queue(this).state;
+        tracing::info!(
+            frame,
+            submissions = state.submissions.load(Ordering::Acquire),
+            empty = state.empty.load(Ordering::Relaxed),
+            unknown = state.unknown.load(Ordering::Relaxed),
+            commands = state.commands.load(Ordering::Relaxed),
+            draws = state.draws.load(Ordering::Relaxed),
+            "PresentX queue totals"
+        );
+    }
+    #[cfg(windows)]
+    if crate::warp_output::enabled() {
+        let clears = std::mem::take(&mut *lock(&queue(this).state.clears));
+        if planes == 1 {
+            // SAFETY: the single plane and its nonempty resource array were validated above.
+            let plane = unsafe { parameters.read() };
+            if plane.count > 0 {
+                // SAFETY: the caller keeps the first resource alive through PresentX.
+                let base = unsafe { plane.resources.read() };
+                if let Some((id, desc)) = crate::console_resource::plane_info(base) {
+                    let color = clears.get(&id);
+                    if frame.is_power_of_two() {
+                        tracing::info!(
+                            frame,
+                            width = desc.width,
+                            height = desc.height,
+                            format = desc.format,
+                            clears = clears.len(),
+                            matched = color.is_some(),
+                            "WARP base plane"
+                        );
+                    }
+                    if let Some(bits) = color {
+                        crate::warp_output::show(desc, bits.map(f32::from_bits));
+                    }
+                }
+            }
+        }
+    }
+    if frame == 1 {
+        tracing::warn!(
+            planes,
+            "first console PresentX reached without host draw execution"
+        );
+    }
     S_OK
 }
 
-const METHODS: [(usize, *const ()); 15] = [
+const METHODS: [(usize, *const ()); 17] = [
     (0, query as *const ()),
     (2, release as *const ()),
     (7, object::parent_device as *const ()),
@@ -425,6 +553,8 @@ const METHODS: [(usize, *const ()); 15] = [
     (14, signal as *const ()),
     (15, wait as *const ()),
     (16, timestamp_frequency as *const ()),
+    (21, suspend as *const ()),
+    (22, resume as *const ()),
     (26, desc as *const ()),
     (29, copy_page_mappings as *const ()),
     (30, present as *const ()),
@@ -659,12 +789,45 @@ mod tests {
         assert_eq!(old[10], new[10]);
         assert_eq!(old[14], new[16]);
         assert_eq!(old[16], new[18]);
+        assert_eq!(old[21], new[23]);
+        assert_eq!(old[22], new[24]);
+        assert_eq!(old[21], suspend as *const ());
+        assert_eq!(old[22], resume as *const ());
         assert_eq!(old[26], new[28]);
         assert_eq!(old[29], new[31]);
         assert_eq!(old[30], new[32]);
         assert_eq!(new[35], execute_x as *const ());
         assert!(old.iter().all(|function| !function.is_null()));
         assert!(new.iter().all(|function| !function.is_null()));
+    }
+
+    #[test]
+    fn suspend_and_resume_are_accepted_and_tracked_per_queue() {
+        let _serial = lock(&TEST_LOCK);
+        let desc = QueueDesc {
+            kind: 0,
+            priority: 0,
+            flags: 0,
+            nodes: 1,
+        };
+        let queue = create_as(&desc);
+        // The console puts Suspend/Resume at 0xa8/0xb0; newer queues shift
+        // them two slots later (0xb8/0xc0), matching the title's call.
+        let (suspend_offset, resume_offset) = if crate::device::newer() {
+            (0xb8, 0xc0)
+        } else {
+            (0xa8, 0xb0)
+        };
+        let suspend: extern "system" fn(This) -> HResult = object::slot(queue, suspend_offset);
+        let resume: extern "system" fn(This) -> HResult = object::slot(queue, resume_offset);
+        assert!(!super::queue(queue).state.suspended.load(Ordering::Relaxed));
+        assert_eq!(suspend(queue), S_OK);
+        assert!(super::queue(queue).state.suspended.load(Ordering::Relaxed));
+        assert_eq!(suspend(queue), S_OK);
+        assert_eq!(resume(queue), S_OK);
+        assert!(!super::queue(queue).state.suspended.load(Ordering::Relaxed));
+        assert_eq!(resume(queue), S_OK);
+        release(queue);
     }
 
     #[test]

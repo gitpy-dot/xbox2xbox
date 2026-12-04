@@ -1034,6 +1034,7 @@ fn execute_initializes_runtime_then_rejects_an_image_without_an_entry_point() {
     assert!(stdout(&output).contains("mapped base: 0x"));
     assert!(temp.path().join("cache/images").is_dir());
     assert!(temp.path().join("data").is_dir());
+    assert!(temp.path().join("data/default/temp").is_dir());
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
 }
 

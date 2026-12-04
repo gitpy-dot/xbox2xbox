@@ -123,6 +123,9 @@ pub extern "system" fn CreateWindowExW(
         )
     };
     hook(hwnd);
+    if parent.is_null() && !hwnd.is_null() && width > 0 && height > 0 {
+        x2x_gpu::warp_output::attach(hwnd as usize);
+    }
     hwnd
 }
 
@@ -149,6 +152,9 @@ pub extern "system" fn CreateWindowExA(
         )
     };
     hook(hwnd);
+    if parent.is_null() && !hwnd.is_null() && width > 0 && height > 0 {
+        x2x_gpu::warp_output::attach(hwnd as usize);
+    }
     hwnd
 }
 
@@ -278,6 +284,7 @@ extern "system" fn window_proc(
     unsafe {
         let title = wm::GetPropW(hwnd, TITLE_PROC);
         if message == wm::WM_NCDESTROY {
+            x2x_gpu::warp_output::detach(hwnd as usize);
             wm::RemovePropW(hwnd, TITLE_PROC);
         }
         let title = std::mem::transmute::<*mut c_void, wm::WNDPROC>(title);

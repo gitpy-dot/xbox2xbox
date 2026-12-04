@@ -94,6 +94,21 @@ fn configure_title(exe: &Path, data: &Path) -> Result<()> {
         .with_context(|| format!("creating {}", title.storage.display()))?;
     std::fs::create_dir_all(title.saves())
         .with_context(|| format!("creating {}", title.saves().display()))?;
+    #[cfg(windows)]
+    {
+        let package = exe
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        x2x_hle::runtime::ensure_outside_repo(package)
+            .map_err(anyhow::Error::msg)
+            .context("checking console package drive G:")?;
+        let temp = title.storage.join("temp");
+        x2x_core::ensure_outside_repo(&temp)?;
+        std::fs::create_dir_all(&temp).with_context(|| format!("creating {}", temp.display()))?;
+        x2x_hle::modules::files::mount_at('G', package);
+        x2x_hle::modules::files::mount_at('T', &temp);
+    }
     x2x_hle::runtime::set_title(title);
     Ok(())
 }

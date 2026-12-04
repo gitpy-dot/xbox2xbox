@@ -80,7 +80,13 @@ it through a real `POSITION`/`COLOR` input layout, draws again and verifies all
 4096 pixels; it rejects WARP explicitly. `X2X_GPU_DRAW_VISIBLE=1` also opens a
 512x512 synthetic Win32 window, presents a separate smaller triangle centered on
 a black background and waits for the window to close. The offscreen readback
-checks are unchanged. No title was launched.
+checks are unchanged. These smoke tests use synthetic data.
+
+The separate `warp_draw_and_present` test forces software rendering, verifies
+both draws and presents the resulting texture three times in a hidden window.
+With both `X2X_D3D12_WARP=1` and `X2X_WARP_CLEAR=1`, a title run can display
+full clears of its base plane through DXGI. This diagnostic does not execute
+title draws. Menu acceptance remains open in [the roadmap](docs/roadmap.md).
 The full VIctory-7900XTX SM 6.6 DXIL emitter is ported: vertex, pixel, compute
 and mesh programs, user data, sampler and root bindings, heap descriptors,
 wave64-on-wave32 handling, the BVH ray test and the `dxil.dll` validator
@@ -117,14 +123,16 @@ See [Progress](#progress-tracking) for what they count.
 The map above starts with seven subsystem bars. Each counts checklist items with
 a linked test in the branch. The checklist lists acceptance criteria and goals
 beyond parity. CI reports test results. Below the crate maps, one bar per title
-tracks playable progress; GTA VI and Minecraft Preview are both at 0% until an
-accepted run of that title exists, so the bars move on evidence, not on code size.
+counts that title's checklist of steps toward an accepted run; a step closes only
+with a linked test, so a bar moves on evidence, never on code size. A title counts
+as running only after an accepted run is recorded, so the title bars and the
+**titles running** badge are separate signals.
 
 Each treemap square is one item: green when implemented, amber when only a stub
 body exists, grey when not present. A colour key under each map heading lists the
 states in that section. The **parity items** badge counts the subsystem checklist
 items with a linked test; the **titles running** badge counts titles with an
-accepted run, so it matches the game bars.
+accepted run.
 
 [Subsystem checklist](https://torvaldsdev.github.io/xbox2xbox/progress.html#subsystems)
 

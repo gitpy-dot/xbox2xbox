@@ -138,6 +138,11 @@ pub extern "system" fn D3D12XboxCreateDevice(
     iid: *const Iid,
     out: *mut *const Object,
 ) -> HResult {
+    #[cfg(windows)]
+    // SAFETY: XMemAlloc and XMemFree are the process's paired runtime callbacks.
+    unsafe {
+        x2x_gpu::use_console_resource_allocator(super::xmem::XMemAlloc, super::xmem::XMemFree);
+    }
     device::create(adapter, parameters, iid, out)
 }
 

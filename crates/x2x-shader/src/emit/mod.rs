@@ -1888,7 +1888,7 @@ mod tests {
         }
         let ms = triangle_mesh_to(TRIANGLE, 1.3).unwrap();
         for (label, warp) in [("hardware", false), ("warp", true)] {
-            let Ok(host) = Host::new(warp) else {
+            let Ok(host) = Host::test_backend(warp) else {
                 continue;
             };
             let Ok(root) = host.root_signature_for(&[
@@ -2069,7 +2069,7 @@ mod tests {
         let ps = constant_color();
         let mut ran = 0;
         for (label, warp) in [("hardware", false), ("warp", true)] {
-            let Ok(host) = Host::new(warp) else {
+            let Ok(host) = Host::test_backend(warp) else {
                 eprintln!("no SM 6.6 {label} device; skipped");
                 continue;
             };
@@ -3150,7 +3150,9 @@ mod barycentric_tests {
         ];
         let mut ran = 0;
         for (backend, warp) in [("hardware", false), ("WARP", true)] {
-            let Ok(host) = Host::new(warp) else { continue };
+            let Ok(host) = Host::test_backend(warp) else {
+                continue;
+            };
             let mut options =
                 windows::Win32::Graphics::Direct3D12::D3D12_FEATURE_DATA_D3D12_OPTIONS3::default();
             // SAFETY: a correctly sized output for the feature query.

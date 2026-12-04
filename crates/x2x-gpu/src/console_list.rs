@@ -8,14 +8,13 @@
 //!
 //! Command recording here is CPU-only: each accepted call is validated the way
 //! the reference validates it and appended to a bounded per-list log of
-//! opcode, name and scalar arguments. No host command list exists, so nothing
-//! is submitted to a GPU; host submission remains absent (a known shortcut
-//! recorded in `docs/shortcuts.md`).
+//! opcode, name and scalar arguments. Queue submissions retain a generation
+//! across reset. The WARP diagnostic consumes full base-plane clears only.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::mem::offset_of;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use crate::console_resource::PlacedFootprint;
 use crate::object::{self, E_INVALIDARG, HResult, Iid, Object, ObjectKind, S_OK, Table, This};
@@ -134,7 +133,7 @@ static RECORDING_FULL: AtomicBool = AtomicBool::new(false);
 struct Allocator {
     object: Object,
     kind: u32,
-    commands: Mutex<Vec<Command>>,
+    commands: Mutex<Arc<Vec<Command>>>,
 }
 
 /// The prefix read by the title's inlined command checks.
@@ -150,7 +149,7 @@ struct List {
     newer: [u32; 256],
     uploads: Mutex<Vec<Vec<u8>>>,
     /// The recording of the current open list, cleared by `Reset`.
-    commands: Mutex<Vec<Command>>,
+    commands: Mutex<Arc<Vec<Command>>>,
     closed: AtomicBool,
 }
 
@@ -163,8 +162,41 @@ fn list_ref(this: This) -> &'static List {
     unsafe { &*this.cast::<List>() }
 }
 
+/// Snapshot scalar arguments while the submitting caller still owns the list.
+/// Pointer-valued words are opaque identifiers, never deferred borrows.
+pub(crate) fn submitted(this: This) -> Option<Arc<Vec<Command>>> {
+    if this.is_null() {
+        return None;
+    }
+    // SAFETY: ExecuteCommandLists supplies live COM interfaces. Check the
+    // vtable before accessing fields beyond their common pointer prefix.
+    let table = unsafe { this.cast::<*const *const ()>().read() };
+    if table != LIST_FUNCTIONS.0.as_ptr() && table != NEWER_LIST_FUNCTIONS.0.as_ptr() {
+        return None;
+    }
+    Some(
+        list_ref(this)
+            .commands
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone(),
+    )
+}
+
+fn clear_recording(log: &Mutex<Arc<Vec<Command>>>) {
+    let mut commands = log
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(unique) = Arc::get_mut(&mut commands) {
+        unique.clear();
+    } else {
+        // A queue behind a fence still owns the previous generation.
+        *commands = Arc::default();
+    }
+}
+
 /// Appends one accepted command to a recording, or reports the cap once.
-fn push(log: &Mutex<Vec<Command>>, slot: usize, name: &'static str, args: [u64; ARGS]) {
+fn push(log: &Mutex<Arc<Vec<Command>>>, slot: usize, name: &'static str, args: [u64; ARGS]) {
     let mut commands = log
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -177,7 +209,7 @@ fn push(log: &Mutex<Vec<Command>>, slot: usize, name: &'static str, args: [u64; 
         }
         return;
     }
-    commands.push(Command {
+    Arc::make_mut(&mut commands).push(Command {
         slot: slot as u16,
         name,
         args,
@@ -281,7 +313,7 @@ pub(crate) extern "system" fn create_allocator(
     let allocator = Box::new(Allocator {
         object: Object::new(&ALLOCATOR_FUNCTIONS),
         kind,
-        commands: Mutex::new(Vec::new()),
+        commands: Mutex::default(),
     });
     object::hand_out(
         ObjectKind::Allocator.index(),
@@ -359,7 +391,7 @@ fn boxed(kind: u32, newer: bool) -> Box<List> {
         pipeline_shadow: [0; 8],
         newer: [0; 256],
         uploads: Mutex::new(Vec::new()),
-        commands: Mutex::new(Vec::new()),
+        commands: Mutex::default(),
         closed: AtomicBool::new(false),
     })
 }
@@ -381,11 +413,7 @@ extern "system" fn allocator_reset(this: This) -> HResult {
     // SAFETY: `this` is one of our allocators.
     let allocator = unsafe { &*this.cast::<Allocator>() };
     tracing::debug!(kind = allocator.kind, "command allocator reset");
-    allocator
-        .commands
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clear();
+    clear_recording(&allocator.commands);
     S_OK
 }
 
@@ -439,10 +467,7 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HResult
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clear();
-    list.commands
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clear();
+    clear_recording(&list.commands);
     let was_closed = list.closed.load(Ordering::Acquire);
     list.closed.store(false, Ordering::Release);
     tracing::debug!(was_closed, "command list reset");
@@ -618,7 +643,18 @@ extern "system" fn clear_rtv(
             pair(c.to_bits(), d.to_bits()),
             u64::from(count),
             rects as usize as u64,
-            0,
+            {
+                #[cfg(windows)]
+                if count == 0 && crate::warp_output::enabled() {
+                    crate::warp_output::clear_target(handle)
+                } else {
+                    0
+                }
+                #[cfg(not(windows))]
+                {
+                    0
+                }
+            },
             0,
             0,
         ],
@@ -1561,7 +1597,7 @@ mod tests {
             .commands
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+            .to_vec()
     }
 
     fn recorded(list: This) -> Vec<Command> {
@@ -1569,7 +1605,7 @@ mod tests {
             .commands
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+            .to_vec()
     }
 
     #[test]
@@ -1977,9 +2013,13 @@ mod tests {
             S_OK
         );
         draw(list, 3, 1, 0, 0);
-        assert_eq!(recorded(list).len(), 1);
+        let prior = submitted(list).expect("known list");
+        assert_eq!(prior.len(), 1);
         assert_eq!(reset(list, allocator, std::ptr::null()), S_OK);
         assert!(recorded(list).is_empty());
+        draw(list, 6, 1, 0, 0);
+        assert_eq!(prior[0].args[0], 3);
+        assert_eq!(submitted(list).expect("known list")[0].args[0], 6);
 
         let ignore_slot: extern "system" fn(This) -> HResult = object::slot(allocator, 9 * 8);
         assert_eq!(ignore_slot(allocator), S_OK);

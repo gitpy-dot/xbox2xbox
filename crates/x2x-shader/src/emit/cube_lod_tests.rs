@@ -109,7 +109,7 @@ fn guest_cube_gradient_selects_mip_by_footprint() {
         ..Default::default()
     };
     for (name, warp) in [("WARP", true), ("hardware", false)] {
-        let Ok(host) = Host::new(warp) else {
+        let Ok(host) = Host::test_backend(warp) else {
             eprintln!("no SM 6.6 {name} device; skipped");
             continue;
         };

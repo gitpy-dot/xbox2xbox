@@ -115,7 +115,7 @@ pub(super) fn run(shader: &HostShader, views: &[View]) -> Vec<(&'static str, Vec
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     for (label, warp) in [("hardware", false), ("warp", true)] {
-        let host = match Host::new(warp) {
+        let host = match Host::test_backend(warp) {
             Ok(host) => host,
             Err(e) => {
                 eprintln!("no SM 6.6 {label} device ({e}); skipped");
@@ -411,7 +411,7 @@ fn immediate_sampler_chosen_by_control_flow() {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         for (label, warp) in [("hardware", false), ("warp", true)] {
-            let Ok(host) = Host::new(warp) else {
+            let Ok(host) = Host::test_backend(warp) else {
                 continue;
             };
             let (root, pso) = host

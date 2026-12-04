@@ -168,10 +168,33 @@ fn an_explicit_adapter_matches_an_index_or_name() {
     assert!(!adapter_matches("", 0, integrated));
 }
 
+#[cfg(test)]
+#[test]
+fn software_selection_disables_hardware_test_passes() {
+    if warp_requested() {
+        assert!(Host::test_backend(false).is_err());
+    }
+}
+
+/// Respect the common GPU switch even for tests requesting a hardware pass.
+pub(super) fn warp_requested() -> bool {
+    ["X2X_D3D12_WARP", "X2X_WARP"]
+        .iter()
+        .any(|key| std::env::var_os(key).as_deref() == Some(std::ffi::OsStr::new("1")))
+}
 impl Host {
-    /// The preferred hardware adapter, or WARP with `warp` (or `X2X_WARP=1`).
+    /// A backend-specific test must never count a software run as hardware.
+    #[cfg(test)]
+    pub(super) fn test_backend(warp: bool) -> Result<Self, String> {
+        if !warp && warp_requested() {
+            return Err("hardware pass disabled by WARP selection".into());
+        }
+        Self::new(warp)
+    }
+
+    /// The preferred hardware adapter, or WARP when requested.
     pub fn new(warp: bool) -> Result<Self, String> {
-        let warp = warp || std::env::var("X2X_WARP").is_ok_and(|v| v == "1");
+        let warp = warp || warp_requested();
         // SAFETY: plain D3D12/DXGI calls with valid out pointers.
         unsafe {
             // `X2X_D3D12_DEBUG`: the debug layer, whose messages a

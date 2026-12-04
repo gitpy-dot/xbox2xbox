@@ -40,6 +40,7 @@ pub(crate) mod console_pipeline;
 pub(crate) mod console_query;
 pub(crate) mod console_queue;
 pub(crate) mod console_resource;
+pub use console_resource::use_console_resource_allocator;
 pub mod console_root;
 pub(crate) mod console_signature;
 pub mod descriptor;
@@ -74,6 +75,8 @@ pub mod host_root;
 pub mod list;
 #[cfg(windows)]
 pub mod queue;
+#[cfg(windows)]
+pub mod warp_output;
 
 #[cfg(windows)]
 pub use dxgi::enumerate_adapters;

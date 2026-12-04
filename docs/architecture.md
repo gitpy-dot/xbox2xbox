@@ -35,6 +35,17 @@ The asset policy in [asset-policy.md](asset-policy.md) is authoritative.
 | `tests/replay` | synthetic replay tests run from `x2x-title`; no GPU or D3D12 replay claimed |
 | `scripts/play.ps1` | validated launcher settings with `-WhatIf`; not executed in this development session |
 
+### Software presentation diagnostic
+
+The lifecycle hooks publish a top-level window only when both WARP and
+clear output are explicitly enabled. The console list resolves full RTV
+clears to resource serials while descriptors are live. Submissions retain
+immutable command generations across reset and respect queue ordering.
+At PresentX, a matching base-plane clear creates or reuses a WARP target.
+The direct queue clears the texture, copies it into the current DXGI buffer,
+restores both states and waits for completion before presenting. No hardware
+fallback exists in this path. Draws still contribute only to queue statistics.
+
 ## Target architecture
 
 ```

@@ -254,7 +254,7 @@ pub(crate) struct RtvRecord {
     pub(crate) resource: This,
     pub(crate) desc: [u32; 6],
 }
-const RTV_TAG: u32 = u32::from_le_bytes(*b"vRTV");
+pub(crate) const RTV_TAG: u32 = u32::from_le_bytes(*b"vRTV");
 const DSV_TAG: u32 = u32::from_le_bytes(*b"vDSV");
 const _: () = assert!(size_of::<RtvRecord>() <= 112);
 

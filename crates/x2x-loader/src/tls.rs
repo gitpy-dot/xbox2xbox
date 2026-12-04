@@ -157,9 +157,9 @@ fn thunks(block: *mut u8, index: u32) -> Result<usize> {
     for reg in 0..16u8 {
         let (r, low) = (reg >> 3, reg & 7);
         let mut code = vec![0x65, 0x48 | r << 2, 0x8b, low << 3 | 4, 0x25, 0x58, 0, 0, 0];
-        // REX.R selects the destination. REX.B is needed for the same extended
-        // source register: r8 uses ModRM.rm=0, while r12 uses a SIB base.
-        let rex = 0x48 | r << 2 | u8::from(r == 1 && (low == 0 || low == 4));
+        // LEA uses the same register as destination and base, so every
+        // extended register needs both REX.R and REX.B.
+        let rex = 0x48 | r << 2 | r;
         code.extend([rex, 0x8d, 0x80 | low << 3 | low]);
         if low == 4 {
             code.push(0x24); // SIB: [r12 + disp32]
@@ -312,9 +312,15 @@ mod tests {
     fn loads_become_calls_that_yield_the_assigned_slot() {
         let page = near(tls_array as *const () as usize, 0).unwrap();
         let thunks = thunks(near(page as usize, 4096).unwrap(), 3).unwrap();
-        let cases: [(&[u8], u8, u8, &[u8]); 3] = [
+        let cases: [(&[u8], u8, u8, &[u8]); 4] = [
             (&[], 0x48, 0x04, &[0xc3]),
             (&[], 0x4c, 0x04, &[0x4c, 0x89, 0xc0, 0xc3]),
+            (
+                &[0x31, 0xc9], // Zero the legacy base RCX.
+                0x4c,
+                0x0c,
+                &[0x4c, 0x89, 0xc8, 0xc3], // Return R9.
+            ),
             (
                 &[0x41, 0x54],
                 0x4c,

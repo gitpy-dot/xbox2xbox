@@ -148,7 +148,7 @@ fn permlane_rows_and_inactive_sources() {
         .unwrap_or_else(|e| e.into_inner());
     let mut ran = 0;
     for (backend, warp) in [("hardware", false), ("WARP", true)] {
-        let Ok(host) = Host::new(warp) else {
+        let Ok(host) = Host::test_backend(warp) else {
             eprintln!("no SM 6.6 {backend}; skipped");
             continue;
         };

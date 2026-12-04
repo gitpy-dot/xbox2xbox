@@ -11,6 +11,7 @@ use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::ffi::c_void;
 use std::mem::{offset_of, size_of};
 use std::ptr::NonNull;
+use std::sync::OnceLock;
 
 use x2x_formats::texture::{Dimension, Swizzle, Texture, TextureDesc};
 
@@ -71,6 +72,13 @@ const RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS: i32 = 0x20;
 const RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE: i32 = 0x100;
 const RESOURCE_FLAG_VIDEO_DECODE_REFERENCE_ONLY: i32 = 0x40;
 const RESOURCE_FLAG_VIDEO_ENCODE_REFERENCE_ONLY: i32 = 0x80;
+// Console texture flags retained in the resource description. VIctory's
+// texture footprint code does not use them when sizing the CPU backing.
+const CONSOLE_TEXTURE_FLAGS: i32 = 0x0030_0000;
+// The reference retains console flags in the original description and
+// gives the host only standard flags. For borrowed textures the high word
+// is opaque to the CPU footprint path. Low flags still receive validation.
+const CONSOLE_ADDRESS_TEXTURE_FLAGS: i32 = !0xffff;
 const BASIC_BUFFER_FLAGS: i32 = RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
     | RESOURCE_FLAG_DENY_SHADER_RESOURCE
     | RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
@@ -89,10 +97,10 @@ const KNOWN_RESOURCE_FLAGS: i32 = BASIC_TEXTURE_FLAGS
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct HeapProperties {
     pub heap_type: i32,
-    pub creation_node_mask: u32,
-    pub visible_node_mask: u32,
     pub cpu_page_property: i32,
     pub memory_pool_preference: i32,
+    pub creation_node_mask: u32,
+    pub visible_node_mask: u32,
 }
 
 impl Default for HeapProperties {
@@ -403,12 +411,8 @@ fn validate_texture_layout(desc: ResourceDesc) -> Result<()> {
         l if l & !0xff == SWIZZLED_LAYOUT => {
             let mode = Swizzle((l & 0xff) as u32);
             if mode.block_log2().is_none()
-                || desc.alignment != DEFAULT_ALIGNMENT
-                || (mode == Swizzle::LINEAR && desc.dimension != RESOURCE_DIMENSION_TEXTURE1D)
-                || (mode == Swizzle::LINEAR
-                    && (desc.depth_or_array_size != 1
-                        || desc.mip_levels != 1
-                        || desc.sample.count != 1))
+                || !matches!(desc.alignment, 0 | DEFAULT_ALIGNMENT)
+                || (mode == Swizzle::LINEAR && desc.sample.count != 1)
             {
                 return Err(GpuError::InvalidArgument(
                     "explicit swizzle has an unsupported mode, alignment, or resource shape",
@@ -469,7 +473,12 @@ pub(crate) fn checked_subresource_count(desc: ResourceDesc) -> Result<u32> {
 
 pub(crate) fn validate_clear_value(desc: ResourceDesc, clear: Option<ClearValue>) -> Result<()> {
     if let Some(clear) = clear {
-        if clear.format != desc.format {
+        let typed_depth = desc.flags & RESOURCE_FLAG_ALLOW_DEPTH_STENCIL != 0
+            && matches!(
+                (desc.format, clear.format),
+                (19, 20) | (39, 40) | (44, 45) | (53, 55)
+            );
+        if clear.format != desc.format && !typed_depth {
             return Err(GpuError::InvalidArgument(
                 "optimized clear-value format differs from resource format",
             ));
@@ -495,9 +504,10 @@ pub(crate) fn validate_heap_type_resource(heap_type: i32, resource: ResourceDesc
     Ok(())
 }
 
+const GENERIC_READ: u32 = 0x0ac3;
+const COPY_DEST: u32 = 0x0400;
+
 pub(crate) fn validate_initial_state(heap_type: i32, state: u32) -> Result<()> {
-    const GENERIC_READ: u32 = 0x8;
-    const COPY_DEST: u32 = 0x4;
     match heap_type {
         HEAP_TYPE_UPLOAD if state != GENERIC_READ => {
             return Err(GpuError::InvalidArgument(
@@ -624,9 +634,25 @@ pub(crate) const RESOURCE_IIDS: [Iid; 4] = [
     PAGEABLE_IIDS[2],
 ];
 
+type AllocRoutine = extern "system" fn(usize, u64) -> *mut c_void;
+type FreeRoutine = extern "system" fn(*mut c_void, u64);
+static CONSOLE_ALLOCATOR: OnceLock<(AllocRoutine, FreeRoutine)> = OnceLock::new();
+
+/// Installs the runtime allocator used by committed console resources.
+///
+/// # Safety
+///
+/// On success, `alloc` must return a writable allocation of the requested
+/// size and encoded alignment. `free` must accept that pointer and its
+/// original attributes. Both callbacks must remain valid for the process.
+pub unsafe fn use_console_resource_allocator(alloc: AllocRoutine, free: FreeRoutine) {
+    let _ = CONSOLE_ALLOCATOR.set((alloc, free));
+}
+
 struct Memory {
     pointer: NonNull<u8>,
     layout: Layout,
+    title_free: Option<(FreeRoutine, u64)>,
 }
 
 impl Memory {
@@ -636,7 +662,35 @@ impl Memory {
         let layout = Layout::from_size_align(size, alignment).map_err(|_| E_OUTOFMEMORY)?;
         // SAFETY: `Layout::from_size_align` accepted this non-zero size.
         let pointer = NonNull::new(unsafe { alloc_zeroed(layout) }).ok_or(E_OUTOFMEMORY)?;
-        Ok(Self { pointer, layout })
+        Ok(Self {
+            pointer,
+            layout,
+            title_free: None,
+        })
+    }
+
+    fn for_resource(info: AllocationInfo, heap_type: i32) -> std::result::Result<Self, HResult> {
+        let Some(&(alloc, free)) = CONSOLE_ALLOCATOR.get() else {
+            return Self::zeroed(info);
+        };
+        let size = usize::try_from(info.size_in_bytes).map_err(|_| E_OUTOFMEMORY)?;
+        let align = usize::try_from(info.alignment).map_err(|_| E_OUTOFMEMORY)?;
+        let layout = Layout::from_size_align(size, align).map_err(|_| E_OUTOFMEMORY)?;
+        // Same graphics allocator ID and attributes as VIctory-7900XTX.
+        let page_kind = if size >= 2 << 20 { 2 } else { 1 };
+        let cache_kind = if heap_type == HEAP_TYPE_DEFAULT { 1 } else { 3 };
+        let attributes = (128 << 16)
+            | (page_kind << 14)
+            | (u64::from(align.trailing_zeros()) << 24)
+            | (cache_kind << 29);
+        let pointer = NonNull::new(alloc(size, attributes).cast::<u8>()).ok_or(E_OUTOFMEMORY)?;
+        // SAFETY: the installed runtime allocator supplied size writable bytes.
+        unsafe { pointer.as_ptr().write_bytes(0, size) };
+        Ok(Self {
+            pointer,
+            layout,
+            title_free: Some((free, attributes)),
+        })
     }
 
     fn address(&self) -> u64 {
@@ -646,6 +700,10 @@ impl Memory {
 
 impl Drop for Memory {
     fn drop(&mut self) {
+        if let Some((free, attributes)) = self.title_free {
+            free(self.pointer.as_ptr().cast(), attributes);
+            return;
+        }
         // SAFETY: this allocation was made by `Memory::zeroed` with this layout.
         unsafe { dealloc(self.pointer.as_ptr(), self.layout) };
     }
@@ -679,6 +737,8 @@ struct Resource {
     heap: HeapProperties,
     heap_flags: i32,
     backing: Backing,
+    #[cfg(windows)]
+    serial: u64,
 }
 
 impl Resource {
@@ -715,6 +775,20 @@ impl Resource {
 fn heap(this: This) -> &'static Heap {
     // SAFETY: called only through this heap object's vtable.
     unsafe { &*this.cast::<Heap>() }
+}
+
+#[cfg(windows)]
+pub(crate) fn plane_info(this: This) -> Option<(u64, ResourceDesc)> {
+    if this.is_null() {
+        return None;
+    }
+    // SAFETY: the caller supplies a live resource interface. Check its table
+    // before reading the private fields of our own resource implementation.
+    if unsafe { this.cast::<*const *const ()>().read() } != RESOURCE_FUNCTIONS.0.as_ptr() {
+        return None;
+    }
+    let r = resource(this);
+    Some((r.serial, r.desc))
 }
 
 fn resource(this: This) -> &'static Resource {
@@ -766,13 +840,24 @@ pub(crate) extern "system" fn create_committed(
         return E_INVALIDARG;
     };
     let clear = read_clear(clear);
-    if validate_creation(properties, heap_flags, desc, initial_state, clear).is_err() {
+    let mut layout = desc;
+    // Console display flags do not affect the CPU backing allocation.
+    if desc.dimension == RESOURCE_DIMENSION_TEXTURE2D
+        && heap_flags & HEAP_FLAG_ALLOW_DISPLAY != 0
+        && desc.flags & CONSOLE_TEXTURE_FLAGS == CONSOLE_TEXTURE_FLAGS
+    {
+        layout.flags &= !CONSOLE_TEXTURE_FLAGS;
+    }
+    if let Err(error) = validate_creation(properties, heap_flags, layout, initial_state, clear) {
+        if std::env::var_os("X2X_RESOURCE_DIAGNOSTICS").is_some() {
+            tracing::info!(%error, ?desc, ?properties, ?clear, heap_flags, initial_state, "committed resource rejected");
+        }
         return E_INVALIDARG;
     }
-    let Some(info) = resource_allocation_info(desc) else {
+    let Some(info) = resource_allocation_info(layout) else {
         return E_INVALIDARG;
     };
-    let memory = match Memory::zeroed(info) {
+    let memory = match Memory::for_resource(info, properties.heap_type) {
         Ok(memory) => memory,
         Err(hr) => return hr,
     };
@@ -803,7 +888,15 @@ pub(crate) extern "system" fn create_committed3(
     if !_protected.is_null() || castable_count != 0 || !castable.is_null() {
         return object::E_NOTIMPL;
     }
-    create_committed(this, properties, heap_flags, desc, 0, clear, iid, out)
+    // This overload takes a barrier layout instead of a legacy state. Use
+    // the fixed state of CPU-visible heaps for the shared CPU validation.
+    // SAFETY: the title passes a heap description or null.
+    let state = match unsafe { properties.as_ref() }.map(|heap| heap.heap_type) {
+        Some(HEAP_TYPE_UPLOAD) => GENERIC_READ,
+        Some(HEAP_TYPE_READBACK) => COPY_DEST,
+        _ => 0,
+    };
+    create_committed(this, properties, heap_flags, desc, state, clear, iid, out)
 }
 
 pub(crate) extern "system" fn create_placed(
@@ -881,12 +974,72 @@ pub(crate) extern "system" fn create_at_address(
         ..HeapProperties::default()
     };
     let clear = read_clear(clear);
-    if validate_creation(properties, 0, desc, 0, clear).is_err()
-        || resource_allocation_info(desc).is_none()
-    {
+    // The console accepts 0x20000 on address-backed buffers. Preserve it in
+    // the console descriptor while validating the common layout and flags.
+    let mut validated = desc;
+    if desc.dimension == RESOURCE_DIMENSION_BUFFER {
+        validated.flags &= !0x0002_0000;
+    } else if matches!(
+        desc.dimension,
+        RESOURCE_DIMENSION_TEXTURE1D | RESOURCE_DIMENSION_TEXTURE2D | RESOURCE_DIMENSION_TEXTURE3D
+    ) {
+        validated.flags &= !CONSOLE_ADDRESS_TEXTURE_FLAGS;
+    }
+    if let Err(error) = validate_creation(properties, 0, validated, 0, clear) {
+        if std::env::var_os("X2X_RESOURCE_DIAGNOSTICS").is_some() {
+            tracing::info!(%error, ?desc, ?clear, "address-backed resource rejected");
+        }
+        return E_INVALIDARG;
+    }
+    if resource_allocation_info(validated).is_none() {
         return E_INVALIDARG;
     }
     hand_out_resource(desc, properties, 0, Backing::Address(address), iid, out)
+}
+
+/// Device slot 77 (`CreateComponentPlacedResourceX`): the console places a
+/// resource over a location triple whose first word is the surface GPU
+/// address. The other two words describe compression metadata, which the host
+/// driver manages itself and which this layer only records.
+pub(crate) extern "system" fn create_component_placed(
+    this: This,
+    locations: *const u64,
+    desc: *const ResourceDesc,
+    state: u32,
+    clear: *const c_void,
+    iid: *const Iid,
+    out: *mut This,
+) -> HResult {
+    if locations.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: the title passes the console's three-word location block.
+    let (address, metadata_0, metadata_1) =
+        unsafe { (*locations, *locations.add(1), *locations.add(2)) };
+    tracing::debug!(
+        address,
+        state,
+        metadata_0,
+        metadata_1,
+        "component-placed resource"
+    );
+    create_placed_at_address(this, address, desc, state, clear, iid, out)
+}
+
+/// Device slot 44 (`CreatePlacedResourceX`): the console places a resource at
+/// a GPU virtual address rather than in a heap. The CPU layer backs the
+/// resource with that title address, the same contract as
+/// `create_at_address`.
+pub(crate) extern "system" fn create_placed_at_address(
+    this: This,
+    address: u64,
+    desc: *const ResourceDesc,
+    _state: u32,
+    clear: *const c_void,
+    iid: *const Iid,
+    out: *mut This,
+) -> HResult {
+    create_at_address(this, address, desc, 0, clear, iid, out)
 }
 
 fn read_clear(clear: *const c_void) -> Option<ClearValue> {
@@ -934,6 +1087,12 @@ fn hand_out_resource(
         heap: properties,
         heap_flags,
         backing,
+        #[cfg(windows)]
+        serial: {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        },
     });
     object::hand_out(
         ObjectKind::Resource.index(),
@@ -1531,6 +1690,8 @@ mod tests {
     #[test]
     fn description_layouts_match_the_console_abi() {
         assert_eq!(size_of::<HeapProperties>(), 0x14);
+        assert_eq!(offset_of!(HeapProperties, cpu_page_property), 0x04);
+        assert_eq!(offset_of!(HeapProperties, creation_node_mask), 0x0c);
         assert_eq!(size_of::<HeapDesc>(), 0x30);
         assert_eq!(size_of::<ResourceDesc>(), 0x38);
         assert_eq!(size_of::<ClearValue>(), 0x14);
@@ -1592,6 +1753,19 @@ mod tests {
 
     #[test]
     fn layouts_clear_values_and_heap_states_follow_d3d12_contracts() {
+        let swizzled = ResourceDesc {
+            layout: SWIZZLED_LAYOUT | Swizzle::SW_256B_D.0 as i32,
+            ..texture()
+        };
+        assert!(validate_resource_desc(swizzled).is_ok());
+        assert!(texture_layout(swizzled).is_some());
+        let linear_mips = ResourceDesc {
+            layout: SWIZZLED_LAYOUT,
+            mip_levels: 7,
+            ..texture()
+        };
+        assert!(validate_resource_desc(linear_mips).is_ok());
+        assert!(texture_layout(linear_mips).is_some());
         let mut desc = texture();
         desc.layout = TEXTURE_LAYOUT_ROW_MAJOR;
         assert!(validate_resource_desc(desc).is_err());
@@ -1608,9 +1782,9 @@ mod tests {
         assert!(validate_clear_value(desc, Some(clear)).is_ok());
         desc.flags = 0;
         assert!(validate_clear_value(desc, Some(clear)).is_err());
-        assert!(validate_initial_state(HEAP_TYPE_UPLOAD, 0x8).is_ok());
-        assert!(validate_initial_state(HEAP_TYPE_UPLOAD, 0x4).is_err());
-        assert!(validate_initial_state(HEAP_TYPE_READBACK, 0x4).is_ok());
+        assert!(validate_initial_state(HEAP_TYPE_UPLOAD, 0x0ac3).is_ok());
+        assert!(validate_initial_state(HEAP_TYPE_UPLOAD, 0x0400).is_err());
+        assert!(validate_initial_state(HEAP_TYPE_READBACK, 0x0400).is_ok());
         assert!(validate_heap_type_resource(HEAP_TYPE_UPLOAD, texture()).is_err());
     }
 
@@ -1926,11 +2100,230 @@ mod tests {
     }
 
     #[test]
+    fn committed_console_display_texture_preserves_its_description() {
+        let desc = ResourceDesc {
+            flags: RESOURCE_FLAG_ALLOW_RENDER_TARGET
+                | RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
+                | 0x0030_0000,
+            ..texture()
+        };
+        let properties = HeapProperties {
+            creation_node_mask: 1,
+            visible_node_mask: 1,
+            ..HeapProperties::default()
+        };
+        let mut out = std::ptr::null();
+        assert_eq!(
+            create_committed3(
+                std::ptr::null(),
+                &properties,
+                HEAP_FLAG_ALLOW_DISPLAY,
+                &desc,
+                0,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                &RESOURCE_IIDS[0],
+                &mut out,
+            ),
+            S_OK
+        );
+        assert_eq!(resource(out).desc, desc);
+        assert_eq!(resource(out).heap, properties);
+        #[cfg(windows)]
+        {
+            let mut slot = [0u64; 14];
+            let handle = slot.as_mut_ptr() as u64;
+            let id = plane_info(out).expect("live display resource").0;
+            assert_ne!(id, 0);
+            assert_eq!(crate::warp_output::clear_target(handle), 0);
+            crate::console_descriptor::create_rtv(std::ptr::null(), out, std::ptr::null(), handle);
+            assert_eq!(crate::warp_output::clear_target(handle), id);
+            let other_mip = [28, 4, 1, 0, 0, 0];
+            crate::console_descriptor::create_rtv(std::ptr::null(), out, &other_mip, handle);
+            assert_eq!(crate::warp_output::clear_target(handle), 0);
+        }
+        assert_eq!(object::release_boxed::<Resource>(out), 0);
+    }
+
+    #[test]
+    fn address_backed_render_target_preserves_console_flags() {
+        let desc = ResourceDesc {
+            flags: RESOURCE_FLAG_ALLOW_RENDER_TARGET | 0x00c0_0000,
+            ..texture()
+        };
+        let mut out = std::ptr::null();
+        assert_eq!(
+            create_at_address(
+                std::ptr::null(),
+                DEFAULT_ALIGNMENT,
+                &desc,
+                0,
+                std::ptr::null(),
+                &RESOURCE_IIDS[0],
+                &mut out,
+            ),
+            S_OK
+        );
+        assert_eq!(resource(out).desc, desc);
+        assert_eq!(object::release_boxed::<Resource>(out), 0);
+    }
+
+    #[test]
+    fn component_placed_resource_uses_the_surface_address() {
+        let desc = buffer(0x1000);
+        let locations = [DEFAULT_ALIGNMENT, 0x1234, 0x5678];
+        let mut out = std::ptr::null();
+        assert_eq!(
+            create_component_placed(
+                std::ptr::null(),
+                locations.as_ptr(),
+                &desc,
+                4,
+                std::ptr::null(),
+                &RESOURCE_IIDS[0],
+                &mut out,
+            ),
+            S_OK
+        );
+        assert_eq!(resource(out).desc, desc);
+        assert_eq!(object::release_boxed::<Resource>(out), 0);
+
+        assert_eq!(
+            create_component_placed(
+                std::ptr::null(),
+                std::ptr::null(),
+                &desc,
+                0,
+                std::ptr::null(),
+                &RESOURCE_IIDS[0],
+                &mut out,
+            ),
+            E_INVALIDARG
+        );
+        let zero = [0u64; 3];
+        assert_eq!(
+            create_component_placed(
+                std::ptr::null(),
+                zero.as_ptr(),
+                &desc,
+                0,
+                std::ptr::null(),
+                &RESOURCE_IIDS[0],
+                &mut out,
+            ),
+            E_INVALIDARG
+        );
+    }
+
+    #[test]
+    fn address_backed_volume_preserves_console_flags() {
+        let desc = ResourceDesc {
+            dimension: RESOURCE_DIMENSION_TEXTURE3D,
+            depth_or_array_size: 7,
+            layout: SWIZZLED_LAYOUT | Swizzle::SW_4KB_S.0 as i32,
+            flags: RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | CONSOLE_TEXTURE_FLAGS,
+            ..texture()
+        };
+        let mut out = std::ptr::null();
+        assert_eq!(
+            create_at_address(
+                std::ptr::null(),
+                DEFAULT_ALIGNMENT,
+                &desc,
+                0,
+                std::ptr::null(),
+                &RESOURCE_IIDS[0],
+                &mut out,
+            ),
+            S_OK
+        );
+        assert_eq!(resource(out).desc, desc);
+        assert_eq!(object::release_boxed::<Resource>(out), 0);
+    }
+
+    #[test]
+    fn address_backed_typeless_depth_accepts_its_typed_clear_value() {
+        let desc = ResourceDesc {
+            format: 19, // R32G8X24_TYPELESS
+            flags: RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | 0x0480_0000,
+            sample: SampleDesc {
+                count: 4,
+                quality: 0,
+            },
+            ..texture()
+        };
+        let clear = ClearValue {
+            format: 20,
+            value: [0; 4],
+        }; // D32_FLOAT_S8X24_UINT
+        let mut out = std::ptr::null();
+        assert_eq!(
+            create_at_address(
+                std::ptr::null(),
+                MSAA_ALIGNMENT,
+                &desc,
+                0,
+                (&raw const clear).cast(),
+                &RESOURCE_IIDS[0],
+                &mut out,
+            ),
+            S_OK
+        );
+        assert_eq!(resource(out).desc, desc);
+        assert_eq!(object::release_boxed::<Resource>(out), 0);
+        assert!(
+            validate_clear_value(
+                desc,
+                Some(ClearValue {
+                    format: 45,
+                    ..clear
+                })
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn address_backed_depth_uav_preserves_opaque_console_flags() {
+        let desc = ResourceDesc {
+            format: 53, // R16_TYPELESS
+            flags: RESOURCE_FLAG_ALLOW_DEPTH_STENCIL
+                | RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
+                | (0x81b0_0000_u32 as i32),
+            ..texture()
+        };
+        let clear = ClearValue {
+            format: 55,
+            value: [0; 4],
+        }; // D16_UNORM
+        let mut out = std::ptr::null();
+        assert_eq!(
+            create_at_address(
+                std::ptr::null(),
+                DEFAULT_ALIGNMENT,
+                &desc,
+                0,
+                (&raw const clear).cast(),
+                &RESOURCE_IIDS[0],
+                &mut out,
+            ),
+            S_OK
+        );
+        assert_eq!(resource(out).desc, desc);
+        assert_eq!(object::release_boxed::<Resource>(out), 0);
+    }
+
+    #[test]
     fn address_backed_resources_borrow_without_freeing_title_memory() {
         let mut bytes = vec![0u8; DEFAULT_ALIGNMENT as usize];
         let address = bytes.as_mut_ptr() as u64;
         let mut this = std::ptr::null();
-        let desc = buffer(32);
+        let desc = ResourceDesc {
+            flags: RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | 0x0002_0000,
+            ..buffer(32)
+        };
         assert_eq!(
             create_at_address(
                 std::ptr::null(),
@@ -1947,6 +2340,7 @@ mod tests {
         assert_eq!(map(this, 0, std::ptr::null(), &mut mapped), S_OK);
         assert_eq!(mapped as u64, address);
         assert_eq!(gpu_address(this), address);
+        assert_eq!(resource(this).desc.flags, desc.flags);
         // SAFETY: the synthetic title allocation contains this byte.
         unsafe { mapped.write(0x3c) };
         assert_eq!(bytes[0], 0x3c);
@@ -2056,10 +2450,16 @@ mod tests {
             E_INVALIDARG
         );
         let desc = buffer(1);
+        let readback = HeapProperties {
+            heap_type: HEAP_TYPE_READBACK,
+            creation_node_mask: 1,
+            visible_node_mask: 1,
+            ..HeapProperties::default()
+        };
         assert_eq!(
             create_committed3(
                 std::ptr::null(),
-                &properties,
+                &readback,
                 0,
                 &desc,
                 0,
@@ -2073,6 +2473,7 @@ mod tests {
             S_OK
         );
         assert!(!out.is_null());
+        assert_eq!(resource(out).heap, readback);
         assert_eq!(object::release_boxed::<Resource>(out), 0);
         out = std::ptr::null();
         let format = 28;
