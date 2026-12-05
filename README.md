@@ -7,17 +7,17 @@ VRAM**. The first gameplay performance target is **1080p at 30 FPS with ray
 tracing off**. System RAM targets are **32 GB first, then 16 GB**. See the
 [development roadmap](docs/roadmap.md) for milestones and acceptance tests.
 
-[![HLE exports](https://torvaldsdev.github.io/xbox2xbox/badge-exports.svg)](https://torvaldsdev.github.io/xbox2xbox/progress.html)
-[![GFX10 opcodes decoded](https://torvaldsdev.github.io/xbox2xbox/badge-shaders.svg)](https://torvaldsdev.github.io/xbox2xbox/progress.html)
-[![D3D12.X methods](https://torvaldsdev.github.io/xbox2xbox/badge-gpu.svg)](https://torvaldsdev.github.io/xbox2xbox/progress.html)
-[![console exports](https://torvaldsdev.github.io/xbox2xbox/badge-console.svg)](https://torvaldsdev.github.io/xbox2xbox/progress.html)
-[![parity items](https://torvaldsdev.github.io/xbox2xbox/badge-parity.svg)](https://torvaldsdev.github.io/xbox2xbox/progress.html#subsystems)
-[![titles running](https://torvaldsdev.github.io/xbox2xbox/badge-titles.svg)](https://torvaldsdev.github.io/xbox2xbox/progress.html)
-[![implemented in 7 days](https://torvaldsdev.github.io/xbox2xbox/badge-week.svg)](https://torvaldsdev.github.io/xbox2xbox/history.html)
+[![HLE exports](https://gitpy-dot.github.io/xbox2xbox/badge-exports.svg)](https://gitpy-dot.github.io/xbox2xbox/progress.html)
+[![GFX10 opcodes decoded](https://gitpy-dot.github.io/xbox2xbox/badge-shaders.svg)](https://gitpy-dot.github.io/xbox2xbox/progress.html)
+[![D3D12.X methods](https://gitpy-dot.github.io/xbox2xbox/badge-gpu.svg)](https://gitpy-dot.github.io/xbox2xbox/progress.html)
+[![console exports](https://gitpy-dot.github.io/xbox2xbox/badge-console.svg)](https://gitpy-dot.github.io/xbox2xbox/progress.html)
+[![parity items](https://gitpy-dot.github.io/xbox2xbox/badge-parity.svg)](https://gitpy-dot.github.io/xbox2xbox/progress.html#subsystems)
+[![titles running](https://gitpy-dot.github.io/xbox2xbox/badge-titles.svg)](https://gitpy-dot.github.io/xbox2xbox/progress.html)
+[![implemented in 7 days](https://gitpy-dot.github.io/xbox2xbox/badge-week.svg)](https://gitpy-dot.github.io/xbox2xbox/history.html)
 
-[![progress map](https://torvaldsdev.github.io/xbox2xbox/progress.svg)](https://torvaldsdev.github.io/xbox2xbox/progress.html)
+[![progress map](https://gitpy-dot.github.io/xbox2xbox/progress.svg)](https://gitpy-dot.github.io/xbox2xbox/progress.html)
 
-[Progress](https://torvaldsdev.github.io/xbox2xbox/progress.html) · [History](https://torvaldsdev.github.io/xbox2xbox/history.html) · [Agent guide](AGENTS.md)
+[Progress](https://gitpy-dot.github.io/xbox2xbox/progress.html) · [History](https://gitpy-dot.github.io/xbox2xbox/history.html) · [Agent guide](AGENTS.md)
 
 ## About
 
@@ -134,7 +134,7 @@ states in that section. The **parity items** badge counts the subsystem checklis
 items with a linked test; the **titles running** badge counts titles with an
 accepted run.
 
-[Subsystem checklist](https://torvaldsdev.github.io/xbox2xbox/progress.html#subsystems)
+[Subsystem checklist](https://gitpy-dot.github.io/xbox2xbox/progress.html#subsystems)
 
 The map also tracks average FPS, peak VRAM and peak RAM over time. Record
 xbox2xbox runs in [`tools/performance_history.json`](tools/performance_history.json)
@@ -142,7 +142,7 @@ using the same scene, capture window, hardware and settings throughout. Add
 each sample in date order with `date` (YYYY-MM-DD), the full `commit` SHA,
 `fps`, `vram_gib` and `ram_gib`, and describe the run conditions in `scenario`
 and `configuration`.
-[Performance history](https://torvaldsdev.github.io/xbox2xbox/progress.html#performance)
+[Performance history](https://gitpy-dot.github.io/xbox2xbox/progress.html#performance)
 
 The four coverage badges above measure the source tree; **parity items** and
 **titles running** count the subsystem checklist and accepted title runs
@@ -182,9 +182,9 @@ described below, and **implemented in 7 days** is export growth over the week.
   the count.
 
 [`tools/progress.py`](tools/progress.py) renders the badges, the treemap and
-[`progress.html`](https://torvaldsdev.github.io/xbox2xbox/progress.html);
+[`progress.html`](https://gitpy-dot.github.io/xbox2xbox/progress.html);
 [`tools/progress_history.py`](tools/progress_history.py) renders one point per UTC
-day for [`history.html`](https://torvaldsdev.github.io/xbox2xbox/history.html).
+day for [`history.html`](https://gitpy-dot.github.io/xbox2xbox/history.html).
 GitHub Actions publishes `main` at the site root and every branch under
 `branches/<branch>` on relevant pushes, and refreshes the rolling history daily.
 Pull requests that touch the measured sources get a delta report. Run

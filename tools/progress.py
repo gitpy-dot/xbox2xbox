@@ -50,7 +50,7 @@ TITLE_IMPORTS = Path(__file__).resolve().parent / "progress" / "data" / "title_i
 
 def source_url(ref=None):
     ref = os.environ.get("X2X_PROGRESS_REF", "main") if ref is None else ref
-    repository = os.environ.get("GITHUB_REPOSITORY", "torvaldsdev/xbox2xbox")
+    repository = os.environ.get("GITHUB_REPOSITORY", "gitpy-dot/xbox2xbox")
     return f'https://github.com/{repository}/blob/{quote(ref, safe="/")}'
 
 

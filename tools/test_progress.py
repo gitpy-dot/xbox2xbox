@@ -11,10 +11,13 @@ import progress_history
 
 class ProgressSourceTests(unittest.TestCase):
     def test_source_url_uses_the_measured_branch(self):
-        with patch.dict(progress.os.environ, {"X2X_PROGRESS_REF": "agent/complete-project"}):
+        with patch.dict(progress.os.environ, {
+            "GITHUB_REPOSITORY": "example-owner/example-repo",
+            "X2X_PROGRESS_REF": "agent/complete-project",
+        }):
             self.assertEqual(
                 progress.source_url(),
-                "https://github.com/torvaldsdev/xbox2xbox/blob/agent/complete-project",
+                "https://github.com/example-owner/example-repo/blob/agent/complete-project",
             )
 
 
